@@ -15,14 +15,16 @@ from app.antibot import fetch_with_retries, headers_for_upstream, raise_if_chall
 from app.auto_session import persist_auto_session, resolve_session_material
 from app.cache import ResultCache, cache_key, session_fingerprint
 from app.errors import (
+    EXTRACT_EMPTY,
     INTERNAL,
+    RENDER_FAILED,
     RENDER_UNAVAILABLE,
     ArachneError,
     fetch_failed,
     unauthorized_upstream,
     unsupported_content,
 )
-from app.extract import apply_max_chars
+from app.extract import apply_max_chars, html_needs_render
 from app.fetch import FetchedPage, is_html_content_type
 from app.headers_policy import filter_request_headers
 from app.limits import FixedWindowRateLimiter, Stats
@@ -73,6 +75,22 @@ def _accept_page(page: FetchedPage) -> None:
         )
 
 
+async def _render_once(
+    url: str,
+    *,
+    headers: dict[str, str] | None,
+    cookies: dict[str, str] | None,
+    render_log: dict,
+) -> render_mod.RenderedPage:
+    """One `render_url` call. `render_attempted` is set only because this runs."""
+    render_log["render_attempted"] = 1
+    try:
+        return await render_url(url, headers=headers, cookies=cookies)
+    except ArachneError as exc:
+        render_log["render_error"] = exc.code
+        raise
+
+
 async def fetch_ready_page(
     url: str,
     client: httpx.AsyncClient,
@@ -81,6 +99,8 @@ async def fetch_ready_page(
     cookies: dict[str, str] | None = None,
     render: bool = False,
     browser_headers: dict[str, str] | None = None,
+    escalate_empty: bool = False,
+    render_log: dict | None = None,
 ) -> tuple[FetchedPage, int, dict[str, str] | None]:
     """Fetch or render, then apply challenge / status / HTML gates.
 
@@ -90,15 +110,29 @@ async def fetch_ready_page(
     `headers` are for httpx. `browser_headers` are the only headers Playwright
     sees (caller/session values). Default, env, and rotated UA, and the
     injected Accept / Accept-Language, stay off the browser.
-    Explicit `render=True` is browser-only. When `render` is false and the
-    httpx error code is in `ARACHNE_AUTO_RENDER_ON`, one render is attempted
-    if `ARACHNE_AUTO_RENDER` is on and Playwright imports. Missing Playwright
-    keeps the original error (it is not rewritten to `render_unavailable`).
-    Caller holds the extract semaphore and has already taken the single QPS slot.
+    Explicit `render=True` is browser-only and does not run the empty/thin check.
+    When `render` is false and the httpx error code is in `ARACHNE_AUTO_RENDER_ON`,
+    one render is attempted if `ARACHNE_AUTO_RENDER` is on and Playwright imports.
+    Missing Playwright or `render_unavailable` keeps the original error.
+    `render_failed` still replaces that error.
+    `escalate_empty` (extract only) may try one render when the httpx page is
+    empty or thin and `extract_empty` is selected. A page already from Playwright
+    is never checked again. Missing Playwright, `render_unavailable`, and
+    `render_failed` keep that httpx page. A rendered page that fails
+    `_accept_page` raises that error.
+    `render_log` may record `render_attempted`, `first_error`, `render_error`,
+    and `qualified_empty`. Caller holds the extract semaphore and has already
+    taken the single QPS slot.
     """
+    log = render_log if render_log is not None else {}
     requested = (url or "").strip()
     if render:
-        rendered = await render_url(requested, headers=browser_headers, cookies=cookies)
+        rendered = await _render_once(
+            requested,
+            headers=browser_headers,
+            cookies=cookies,
+            render_log=log,
+        )
         _accept_page(rendered.page)
         return rendered.page, 0, rendered.cookies
 
@@ -106,18 +140,43 @@ async def fetch_ready_page(
     try:
         _accept_page(page)
     except ArachneError as exc:
+        log["first_error"] = exc.code
         if not config.AUTO_RENDER or exc.code not in config.AUTO_RENDER_ON:
             raise
         if not render_mod.playwright_available():
             raise
         try:
-            rendered = await render_url(requested, headers=browser_headers, cookies=cookies)
+            rendered = await _render_once(
+                requested,
+                headers=browser_headers,
+                cookies=cookies,
+                render_log=log,
+            )
         except ArachneError as render_exc:
             if render_exc.code == RENDER_UNAVAILABLE:
                 raise exc from render_exc
             raise
         _accept_page(rendered.page)
         return rendered.page, 1, rendered.cookies
+
+    if escalate_empty and config.AUTO_RENDER and EXTRACT_EMPTY in config.AUTO_RENDER_ON:
+        needs_render = await run_in_cpu_pool(html_needs_render, page.body, page.final_url)
+        if needs_render:
+            log["qualified_empty"] = 1
+            if render_mod.playwright_available():
+                try:
+                    rendered = await _render_once(
+                        requested,
+                        headers=browser_headers,
+                        cookies=cookies,
+                        render_log=log,
+                    )
+                except ArachneError as render_exc:
+                    if render_exc.code in {RENDER_UNAVAILABLE, RENDER_FAILED}:
+                        return page, 0, None
+                    raise
+                _accept_page(rendered.page)
+                return rendered.page, 1, rendered.cookies
     return page, 0, None
 
 
@@ -185,11 +244,15 @@ def _log_extract(
     auto_render: int,
     session_persist: str,
     render_used: bool,
+    render_attempted: int,
+    first_error: str | None,
+    render_error: str | None,
 ) -> None:
     # Structured fields only: never log Cookie / Authorization / cookies / session plaintext / proxy userinfo.
     logger.info(
         "extract url=%s cache=%s latency_ms=%.2f error_code=%s session=%s profile=%s "
-        "qps_wait_ms=%.2f auto_render=%s session_persist=%s render_used=%s",
+        "qps_wait_ms=%.2f auto_render=%s session_persist=%s render_used=%s "
+        "render_attempted=%s first_error=%s render_error=%s",
         redact_url_userinfo(url),
         cache_status or "-",
         latency_ms,
@@ -200,6 +263,9 @@ def _log_extract(
         1 if auto_render else 0,
         session_persist,
         1 if render_used else 0,
+        1 if render_attempted else 0,
+        first_error or "-",
+        render_error or "-",
     )
 
 
@@ -244,6 +310,7 @@ async def run_extract(
     auto_render = 0
     session_persist = "0"
     render_used = False
+    render_log: dict = {}
 
     def finish_log() -> None:
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -259,6 +326,9 @@ async def run_extract(
             auto_render=auto_render,
             session_persist=session_persist,
             render_used=render_used,
+            render_attempted=int(render_log.get("render_attempted") or 0),
+            first_error=render_log.get("first_error") or None,
+            render_error=render_log.get("render_error") or None,
         )
 
     try:
@@ -325,6 +395,8 @@ async def run_extract(
                 cookies=safe_cookies or None,
                 render=render,
                 browser_headers=safe_headers or None,
+                escalate_empty=not render,
+                render_log=render_log,
             )
             if auto_render:
                 stats.record_auto_render()
@@ -352,7 +424,11 @@ async def run_extract(
                 profile_id=lookup_id,
                 profile_version=lookup_version,
             )
-        await cache.set(key, result, render_used=render_used)
+        # An httpx page that qualified for empty/thin escalation is not stored
+        # when the browser page was not accepted. A raised extract_empty never
+        # reaches this write.
+        if not (render_log.get("qualified_empty") and not auto_render):
+            await cache.set(key, result, render_used=render_used)
         return ExtractResult(
             response=apply_max_chars(result, max_chars),
             render_used=render_used,
@@ -381,9 +457,13 @@ def _log_suggest(
     session_prefix: str,
     qps_wait_ms: float,
     auto_render: int,
+    render_attempted: int,
+    first_error: str | None,
+    render_error: str | None,
 ) -> None:
     logger.info(
-        "suggest url=%s strategy=%s latency_ms=%.2f error_code=%s session=%s qps_wait_ms=%.2f auto_render=%s",
+        "suggest url=%s strategy=%s latency_ms=%.2f error_code=%s session=%s "
+        "qps_wait_ms=%.2f auto_render=%s render_attempted=%s first_error=%s render_error=%s",
         redact_url_userinfo(url),
         strategy or "-",
         latency_ms,
@@ -391,6 +471,9 @@ def _log_suggest(
         session_prefix,
         qps_wait_ms,
         1 if auto_render else 0,
+        1 if render_attempted else 0,
+        first_error or "-",
+        render_error or "-",
     )
 
 
@@ -417,6 +500,7 @@ async def run_suggest(
     used_strategy = strategy or "heuristic"
     qps_wait_ms = 0.0
     auto_render = 0
+    render_log: dict = {}
 
     try:
         parse_http_url(requested)
@@ -443,6 +527,7 @@ async def run_suggest(
                 cookies=safe_cookies or None,
                 render=render,
                 browser_headers=safe_headers or None,
+                render_log=render_log,
             )
             if auto_render:
                 stats.record_auto_render()
@@ -471,4 +556,7 @@ async def run_suggest(
             session_prefix=session_prefix,
             qps_wait_ms=qps_wait_ms,
             auto_render=auto_render,
+            render_attempted=int(render_log.get("render_attempted") or 0),
+            first_error=render_log.get("first_error") or None,
+            render_error=render_log.get("render_error") or None,
         )

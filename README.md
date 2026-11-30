@@ -6,7 +6,7 @@ The service fetches HTML with `httpx` (optional headless Playwright) and extract
 
 This is a **trusted single-instance / intranet sidecar**. Do not run multiple replicas (SQLite + in-process worker). Terminate TLS at a reverse proxy; the app speaks HTTP. Optional shared API keys are not OAuth and are not bound to a client.
 
-API contract version **0.12.0**.
+API contract version **0.12.1**.
 
 ## Caller contract
 
@@ -21,7 +21,8 @@ Access when `render` is omitted or `false`:
 | Knob | Default | What the caller should assume |
 |------|---------|-------------------------------|
 | `ARACHNE_AUTO_RENDER` | `true` | Master switch for that one Playwright retry |
-| `ARACHNE_AUTO_RENDER_ON` | `challenge,unauthorized` | `challenge` → `challenge_detected`; `unauthorized` → `unauthorized_upstream`. Explicit empty selects no codes. Unknown tokens are ignored |
+| `ARACHNE_AUTO_RENDER_ON` | `challenge,unauthorized,empty` | `challenge` → `challenge_detected`; `unauthorized` → `unauthorized_upstream`; `empty` → `extract_empty` (also a thin httpx page). Explicit empty selects no codes. Unknown tokens are ignored |
+| `ARACHNE_THIN_MAIN_CHARS` | `80` | Trafilatura main shorter than this can auto-render once when `empty` is on. `<=0` disables only that length check. Unset or whitespace keeps 80 |
 | `ARACHNE_SESSION_PERSIST` | `true` | After an accepted browser page, non-empty cookies may be written to Fernet `auto-<host>`. `false` disables writes only |
 | `ARACHNE_SESSION_KEY` | empty | Required to load `session_id` and to reuse `auto-<host>`. The server does not generate a key |
 | `ARACHNE_HTTP_PROXY` | empty | Optional http(s) proxy for httpx and Playwright. Empty is off |
@@ -73,8 +74,10 @@ export ARACHNE_QPS=5
 export ARACHNE_QPS_MODE=queue             # queue (default) | reject
 export ARACHNE_QPS_WAIT_SECONDS=30        # queue only; <=0 does not wait
 export ARACHNE_AUTO_RENDER=true           # soft-wall codes → one Playwright try when installed
-export ARACHNE_AUTO_RENDER_ON=challenge,unauthorized
+export ARACHNE_AUTO_RENDER_ON=challenge,unauthorized,empty
 # explicit empty ARACHNE_AUTO_RENDER_ON selects no codes; unknown tokens are ignored
+# empty also covers a thin httpx page (trafilatura main shorter than this). <=0 disables only the length check
+export ARACHNE_THIN_MAIN_CHARS=80
 export ARACHNE_SESSION_PERSIST=true       # write auto-<host> after an accepted browser page
 export ARACHNE_HTTP_PROXY=                # empty = off; http(s) proxy for httpx and Playwright
 export ARACHNE_CACHE_TTL_SECONDS=60
@@ -424,7 +427,9 @@ A request URL may not include userinfo (`https://user:pass@host/…`). A path su
 
 Timeouts and connection errors are retried (`ARACHNE_MAX_RETRIES=2`, backoff 0.5s then 1s). 4xx and challenge pages are not retried. TLS verification failures are `fetch_failed` with `detail.kind=ssl` and are not retried as connect errors. 2xx HTML or 401/403 bodies that match high-precision challenge markers (`cf-challenge`, `_cf_chl`, `just a moment`, `attention required`, …) are `challenge_detected` (403). Other 401/403 stay `unauthorized_upstream` (502).
 
-`ARACHNE_AUTO_RENDER` defaults to on. `ARACHNE_AUTO_RENDER_ON` is a CSV of `challenge` and/or `unauthorized` (default `challenge,unauthorized`). Unknown tokens are ignored. An explicit empty value selects no codes, so auto-render stays off even when `ARACHNE_AUTO_RENDER` is true. `challenge` means `challenge_detected`. `unauthorized` means `unauthorized_upstream` (401/403 that are not challenge pages). A request with `render: false` whose httpx result is one of those codes is fetched again with Playwright when Playwright imports, inside the same concurrency slot and the same QPS acquire. Success is cached with the render bit set and counted on the existing `auto_renders` stat (the JSON body has no new field). A later `render: false` request with the same session fingerprint, URL, `ua_strategy`, and profile reuses that cached body if its own key misses, even when `ARACHNE_AUTO_RENDER` is off (off means do not launch a browser now; already-cached rendered bodies may still be reused). `auto_renders` counts only requests that actually launched Playwright. If Playwright is not installed, the original error is returned and is not rewritten to `render_unavailable`. `render: true` still uses the browser only and does not increment `auto_renders`. `extract_empty` is not auto-rendered. There is no site allowlist and no captcha solving; a particular site is not guaranteed to succeed. The same fetch path applies to `POST /profiles/suggest` (suggest does not write an auto session).
+`ARACHNE_AUTO_RENDER` defaults to on. `ARACHNE_AUTO_RENDER_ON` is a CSV of `challenge`, `unauthorized`, and/or `empty` (default `challenge,unauthorized,empty`). Unknown tokens are ignored. An explicit empty value selects no codes, so auto-render stays off even when `ARACHNE_AUTO_RENDER` is true. `challenge` means `challenge_detected`. `unauthorized` means `unauthorized_upstream` (401/403 that are not challenge pages). `empty` means `extract_empty`. A request with `render: false` whose httpx result is one of those error codes is fetched again with Playwright when Playwright imports, inside the same concurrency slot and the same QPS acquire. Success is cached with the render bit set and counted on the existing `auto_renders` stat (the JSON body has no new field). A later `render: false` request with the same session fingerprint, URL, `ua_strategy`, and profile reuses that cached body if its own key misses, even when `ARACHNE_AUTO_RENDER` is off (off means do not launch a browser now; already-cached rendered bodies may still be reused). `auto_renders` counts only requests that actually launched Playwright and accepted the page. If Playwright is not installed, a challenge or unauthorized error is returned unchanged and is not rewritten to `render_unavailable`. `render_failed` on that path still replaces the original error. `render: true` still uses the browser only and does not increment `auto_renders`.
+
+Only `run_extract` (including jobs) may also escalate a successful httpx page when `empty` is selected: no title and no main text (the same sources as generic extract; unparseable HTML counts), or cleaned trafilatura text shorter than `ARACHNE_THIN_MAIN_CHARS` (default 80). The length check ignores fallback nav text. `<=0` disables only the length check. Suggest and an explicit `render: true` do not do this. There is one Playwright attempt. If that page is still thin, it is returned and cached under the `render: true` key. If Playwright is missing, or the render is `render_unavailable` or `render_failed`, the httpx page is kept (200 when extract succeeds, 422 `extract_empty` when it is truly empty) and is not cached. A rendered page that fails the challenge, status, or HTML gate raises that error. There is no site allowlist and no captcha solving; a particular site is not guaranteed to succeed. Suggest uses the same fetch helper for challenge and unauthorized codes and does not write an auto session. Extract and suggest logs include `render_attempted`, `first_error`, and `render_error` (`-` when empty). Success JSON and `X-Arachne-Render` are unchanged.
 
 `ARACHNE_HTTP_PROXY` (empty = off) is the only proxy setting. There is no proxy field on the request body, and `HTTP_PROXY` / `HTTPS_PROXY` are ignored. When set, httpx uses that proxy and does not pin the upstream IP; `assert_public_http_url` and the egress allowlist still run before the fetch. Playwright uses the same proxy. Userinfo in the proxy URL is redacted in logs. An invalid proxy URL fails the client with `fetch_failed`.
 

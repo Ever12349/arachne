@@ -127,16 +127,21 @@ QPS_WAIT_SECONDS = _env_float("ARACHNE_QPS_WAIT_SECONDS", 30.0)
 AUTO_RENDER = _env_bool("ARACHNE_AUTO_RENDER", True)
 
 # CSV tokens → error codes that may escalate to one Playwright attempt.
-# Unset → both. Explicit empty → no codes. Unknown tokens are ignored.
+# Unset → challenge, unauthorized, and empty. Explicit empty → no codes.
+# Unknown tokens are ignored. `empty` is extract_empty (also the thin-main check).
 _AUTO_RENDER_TOKEN_TO_CODE = {
     "challenge": "challenge_detected",
     "unauthorized": "unauthorized_upstream",
+    "empty": "extract_empty",
 }
 
 
 def auto_render_on_codes() -> frozenset[str]:
     """Error codes selected by `ARACHNE_AUTO_RENDER_ON` (read from the environment)."""
-    tokens = _env_csv_or_default("ARACHNE_AUTO_RENDER_ON", ("challenge", "unauthorized"))
+    tokens = _env_csv_or_default(
+        "ARACHNE_AUTO_RENDER_ON",
+        ("challenge", "unauthorized", "empty"),
+    )
     return frozenset(
         _AUTO_RENDER_TOKEN_TO_CODE[token.lower()]
         for token in tokens
@@ -180,6 +185,9 @@ RENDER_WAIT_SECONDS = _env_float("ARACHNE_RENDER_WAIT_SECONDS", 3.0)
 # Unset keeps the default. Explicit empty or whitespace is None (omit the kwarg).
 RENDER_LOCALE = _env_optional_str("ARACHNE_RENDER_LOCALE", "zh-CN")
 RENDER_TIMEZONE = _env_optional_str("ARACHNE_RENDER_TIMEZONE", "Asia/Shanghai")
+# Trafilatura length below this may escalate to one render when token `empty` is on.
+# <=0 disables only that length check. Unset or whitespace keeps 80.
+THIN_MAIN_CHARS = _env_int("ARACHNE_THIN_MAIN_CHARS", 80)
 
 JOB_MAX_URLS = _env_int("ARACHNE_JOB_MAX_URLS", 50)
 JOB_CONCURRENCY = _env_int("ARACHNE_JOB_CONCURRENCY", 3)
