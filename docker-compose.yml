@@ -10,7 +10,9 @@
 #   ARACHNE_QPS_WAIT_SECONDS   default 30. <=0 does not wait (immediate 429 when the window is full).
 #   ARACHNE_AUTO_RENDER        default true. render=false plus a code in AUTO_RENDER_ON retries once via Playwright
 #                              when it is installed. The JSON body is unchanged.
-#   ARACHNE_AUTO_RENDER_ON     default challenge,unauthorized. Explicit empty selects no codes. Unknown tokens ignored.
+#   ARACHNE_AUTO_RENDER_ON     default challenge,unauthorized,empty. Explicit empty selects no codes. Unknown tokens ignored.
+#                              empty covers extract_empty and thin trafilatura text (ARACHNE_THIN_MAIN_CHARS, default 80).
+#                              A thin httpx page is not cached when that escalation does not accept a browser page.
 #   ARACHNE_USER_AGENT         default desktop Chrome 158 on Windows. Unset or whitespace keeps that default.
 #                              Caller/session User-Agent still wins. Playwright gets a UA only when the caller set one.
 #   ARACHNE_ACCEPT_LANGUAGE    default zh-CN,zh;q=0.9. Unset or whitespace keeps that default. httpx only, unless the
@@ -65,7 +67,7 @@ services:
       ARACHNE_SESSION_KEY: ${ARACHNE_SESSION_KEY:-}
       ARACHNE_SESSION_PERSIST: ${ARACHNE_SESSION_PERSIST:-true}
       ARACHNE_AUTO_RENDER: ${ARACHNE_AUTO_RENDER:-true}
-      ARACHNE_AUTO_RENDER_ON: ${ARACHNE_AUTO_RENDER_ON:-challenge,unauthorized}
+      ARACHNE_AUTO_RENDER_ON: ${ARACHNE_AUTO_RENDER_ON:-challenge,unauthorized,empty}
       ARACHNE_USER_AGENT: ${ARACHNE_USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36}
       ARACHNE_ACCEPT_LANGUAGE: ${ARACHNE_ACCEPT_LANGUAGE:-zh-CN,zh;q=0.9}
       ARACHNE_RENDER_LOCALE: ${ARACHNE_RENDER_LOCALE:-zh-CN}

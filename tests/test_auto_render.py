@@ -307,6 +307,10 @@ def _both_codes() -> frozenset[str]:
     return frozenset({"challenge_detected", "unauthorized_upstream"})
 
 
+def _default_codes() -> frozenset[str]:
+    return _both_codes() | frozenset({"extract_empty"})
+
+
 async def _extract(monkeypatch: pytest.MonkeyPatch, stats: Stats, **kwargs: object):
     result = await run_extract(
         url="https://example.com/article",
@@ -405,7 +409,10 @@ def test_auto_render_on_csv(monkeypatch: pytest.MonkeyPatch):
     from app.config import auto_render_on_codes
 
     monkeypatch.delenv("ARACHNE_AUTO_RENDER_ON", raising=False)
-    assert auto_render_on_codes() == _both_codes()
+    assert auto_render_on_codes() == _default_codes()
+
+    monkeypatch.setenv("ARACHNE_AUTO_RENDER_ON", "empty,nope")
+    assert auto_render_on_codes() == frozenset({"extract_empty"})
 
     monkeypatch.setenv("ARACHNE_AUTO_RENDER_ON", "")
     assert auto_render_on_codes() == frozenset()

@@ -8,6 +8,7 @@ from urllib.parse import urljoin, urlparse
 import trafilatura
 from lxml import html as lxml_html
 
+from app import config
 from app.config import LINK_TEXT_MAX_CHARS, MAIN_TEXT_MAX_CHARS, MAX_IMAGES, MAX_LINKS
 from app.errors import extract_empty
 from app.models import ExtractResponse, ImageItem, Link, OgMetadata, PageMetadata
@@ -175,6 +176,47 @@ def collect_images(
     return images
 
 
+def article_text(html: str, url: str) -> str:
+    """Trafilatura main text, cleaned. Same kwargs as `extract_html`."""
+    raw = trafilatura.extract(
+        html,
+        url=url,
+        include_comments=False,
+        include_links=False,
+        favor_recall=True,
+    ) or ""
+    return _clean(raw)
+
+
+def _resolved_title(traf_meta: object, tree: lxml_html.HtmlElement, og_title: str) -> str:
+    """Title sources shared with `extract_html`: metadata, `<title>`, then og:title."""
+    meta_title = getattr(traf_meta, "title", None) if traf_meta else ""
+    return _clean(meta_title) or _html_title(tree) or _clean(og_title)
+
+
+def html_needs_render(html: str, final_url: str) -> bool:
+    """Cheap empty/thin check. True when generic extract would be empty, or main is thin.
+
+    Unparseable HTML counts as empty. The length check uses cleaned trafilatura
+    text only, not fallback body text. `THIN_MAIN_CHARS <= 0` disables only that
+    length check. Does not build an `ExtractResponse` and does not raise.
+    """
+    try:
+        tree = lxml_html.fromstring(html)
+    except Exception:
+        return True
+    _description, og = _meta_map(tree)
+    traf_text = article_text(html, final_url)
+    traf_meta = trafilatura.extract_metadata(html, default_url=final_url)
+    title = _resolved_title(traf_meta, tree, og.title)
+    main_text = traf_text or _fallback_text(tree)
+    if not title and not main_text:
+        return True
+    if config.THIN_MAIN_CHARS > 0 and len(traf_text) < config.THIN_MAIN_CHARS:
+        return True
+    return False
+
+
 def _fallback_text(tree: lxml_html.HtmlElement) -> str:
     body = tree.find("body")
     target = body if body is not None else tree
@@ -205,17 +247,11 @@ def extract_html(
     links = collect_links(tree, final_url)
     images = collect_images(tree, final_url)
 
-    traf_text = trafilatura.extract(
-        html,
-        url=final_url,
-        include_comments=False,
-        include_links=False,
-        favor_recall=True,
-    ) or ""
+    traf_text = article_text(html, final_url)
     traf_meta = trafilatura.extract_metadata(html, default_url=final_url)
 
-    title = _clean(traf_meta.title if traf_meta else "") or _html_title(tree) or _clean(og.title)
-    main_text = _clean(traf_text) or _fallback_text(tree)
+    title = _resolved_title(traf_meta, tree, og.title)
+    main_text = traf_text or _fallback_text(tree)
 
     if not title and not main_text:
         raise extract_empty()

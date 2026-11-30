@@ -115,6 +115,8 @@ def _p7_safe_defaults(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.config.QPS_MODE", "queue")
     monkeypatch.setattr("app.config.QPS_WAIT_SECONDS", 0.0)
     monkeypatch.setattr("app.config.AUTO_RENDER", True)
+    # Production default also includes extract_empty. Pin the two soft-wall codes so
+    # empty or thin fixtures do not auto-render when Playwright is installed.
     monkeypatch.setattr(
         "app.config.AUTO_RENDER_ON",
         frozenset({"challenge_detected", "unauthorized_upstream"}),
