@@ -11,6 +11,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from app.config import (
+    ACCEPT_LANGUAGE,
+    CHROME_ACCEPT,
     CONNECT_TIMEOUT,
     MAX_BODY_BYTES,
     MAX_REDIRECTS,
@@ -87,7 +89,11 @@ def create_http_client(
         "timeout": client_timeout,
         "verify": resolved,
         "trust_env": False,
-        "headers": {"User-Agent": USER_AGENT},
+        "headers": {
+            "User-Agent": USER_AGENT,
+            "Accept": CHROME_ACCEPT,
+            "Accept-Language": ACCEPT_LANGUAGE,
+        },
         "event_hooks": {"request": [ssrf_request_hook]},
     }
     proxy = configured_proxy_url()

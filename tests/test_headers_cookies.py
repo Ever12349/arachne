@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import USER_AGENT
+from app.config import ACCEPT_LANGUAGE, CHROME_ACCEPT, USER_AGENT
 from app.fetch import ssrf_request_hook
 from app.headers_policy import FORBIDDEN_HEADERS, filter_request_headers
 from app.main import app
@@ -47,6 +47,7 @@ def _capturing_client(monkeypatch: pytest.MonkeyPatch, captured: dict[str, str |
             captured["authorization"] = request.headers.get("authorization")
             captured["user-agent"] = request.headers.get("user-agent")
             captured["accept"] = request.headers.get("accept")
+            captured["accept-language"] = request.headers.get("accept-language")
             captured["host"] = request.headers.get("host")
             captured["referer"] = request.headers.get("referer")
             return httpx.Response(
@@ -114,6 +115,7 @@ def test_allowlisted_headers_and_ua_override(public_dns, monkeypatch: pytest.Mon
                 "headers": {
                     "Authorization": "Bearer tok",
                     "Accept": "text/html",
+                    "Accept-Language": "en-US,en;q=0.9",
                     "User-Agent": "CallerAgent/9",
                     "Referer": "https://caller.example/",
                     "X-Forwarded-For": "1.2.3.4",
@@ -123,6 +125,7 @@ def test_allowlisted_headers_and_ua_override(public_dns, monkeypatch: pytest.Mon
     assert response.status_code == 200
     assert captured["authorization"] == "Bearer tok"
     assert captured["accept"] == "text/html"
+    assert captured["accept-language"] == "en-US,en;q=0.9"
     assert captured["user-agent"] == "CallerAgent/9"
     assert captured["referer"] == "https://caller.example/"
 
@@ -134,6 +137,8 @@ def test_default_user_agent_when_not_overridden(public_dns, monkeypatch: pytest.
         response = client.post("/extract", json={"url": "https://example.com/"})
     assert response.status_code == 200
     assert captured["user-agent"] == USER_AGENT
+    assert captured["accept"] == CHROME_ACCEPT
+    assert captured["accept-language"] == ACCEPT_LANGUAGE
 
 
 def test_get_extract_has_no_session_fields(api_client: TestClient):

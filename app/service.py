@@ -80,12 +80,16 @@ async def fetch_ready_page(
     headers: dict[str, str] | None = None,
     cookies: dict[str, str] | None = None,
     render: bool = False,
+    browser_headers: dict[str, str] | None = None,
 ) -> tuple[FetchedPage, int, dict[str, str] | None]:
     """Fetch or render, then apply challenge / status / HTML gates.
 
     Returns `(page, auto_render, browser_cookies)`. `auto_render` is 1 only
     after a successful Playwright fallback. `browser_cookies` is the flattened
     jar after an accepted browser page, and None on the httpx-only path.
+    `headers` are for httpx. `browser_headers` are the only headers Playwright
+    sees (caller/session values). Default, env, and rotated UA, and the
+    injected Accept / Accept-Language, stay off the browser.
     Explicit `render=True` is browser-only. When `render` is false and the
     httpx error code is in `ARACHNE_AUTO_RENDER_ON`, one render is attempted
     if `ARACHNE_AUTO_RENDER` is on and Playwright imports. Missing Playwright
@@ -94,7 +98,7 @@ async def fetch_ready_page(
     """
     requested = (url or "").strip()
     if render:
-        rendered = await render_url(requested, headers=headers, cookies=cookies)
+        rendered = await render_url(requested, headers=browser_headers, cookies=cookies)
         _accept_page(rendered.page)
         return rendered.page, 0, rendered.cookies
 
@@ -107,7 +111,7 @@ async def fetch_ready_page(
         if not render_mod.playwright_available():
             raise
         try:
-            rendered = await render_url(requested, headers=headers, cookies=cookies)
+            rendered = await render_url(requested, headers=browser_headers, cookies=cookies)
         except ArachneError as render_exc:
             if render_exc.code == RENDER_UNAVAILABLE:
                 raise exc from render_exc
@@ -134,6 +138,7 @@ async def extract_page(
         headers=headers,
         cookies=cookies,
         render=render,
+        browser_headers=headers,
     )
     return await run_in_cpu_pool(
         _extract_response,
@@ -319,6 +324,7 @@ async def run_extract(
                 headers=upstream_headers or None,
                 cookies=safe_cookies or None,
                 render=render,
+                browser_headers=safe_headers or None,
             )
             if auto_render:
                 stats.record_auto_render()
@@ -436,6 +442,7 @@ async def run_suggest(
                 headers=upstream_headers or None,
                 cookies=safe_cookies or None,
                 render=render,
+                browser_headers=safe_headers or None,
             )
             if auto_render:
                 stats.record_auto_render()

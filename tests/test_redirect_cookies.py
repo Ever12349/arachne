@@ -392,9 +392,15 @@ async def test_set_cookie_overwrites_same_name_on_later_hop(public_dns):
 
 @pytest.mark.asyncio
 async def test_create_http_client_disables_auto_follow_and_cookie_store():
+    from app.config import ACCEPT_LANGUAGE, CHROME_ACCEPT
+
     client = create_http_client()
     try:
         assert client.follow_redirects is False
         assert type(client.cookies).__name__ == "_NoStoreCookies"
+        assert client.headers["user-agent"] == USER_AGENT
+        assert client.headers["accept"] == CHROME_ACCEPT
+        assert client.headers["accept-language"] == ACCEPT_LANGUAGE
+        assert "sec-ch-ua" not in {name.lower() for name in client.headers}
     finally:
         await client.aclose()

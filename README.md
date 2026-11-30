@@ -6,7 +6,7 @@ The service fetches HTML with `httpx` (optional headless Playwright) and extract
 
 This is a **trusted single-instance / intranet sidecar**. Do not run multiple replicas (SQLite + in-process worker). Terminate TLS at a reverse proxy; the app speaks HTTP. Optional shared API keys are not OAuth and are not bound to a client.
 
-API contract version **0.11.1**.
+API contract version **0.12.0**.
 
 ## Caller contract
 
@@ -26,6 +26,8 @@ Access when `render` is omitted or `false`:
 | `ARACHNE_SESSION_KEY` | empty | Required to load `session_id` and to reuse `auto-<host>`. The server does not generate a key |
 | `ARACHNE_HTTP_PROXY` | empty | Optional http(s) proxy for httpx and Playwright. Empty is off |
 | `ARACHNE_QPS` / `ARACHNE_QPS_MODE` / `ARACHNE_QPS_WAIT_SECONDS` | `5` / `queue` / `30` | Global extract rate limit. `queue` waits; `reject` returns `rate_limited` immediately |
+
+httpx uses a current desktop Chrome User-Agent unless `ARACHNE_USER_AGENT` is set to a non-empty value. Unset or whitespace keeps that Chrome default. The same request gets a Chrome document `Accept`, and `Accept-Language: zh-CN,zh;q=0.9` unless `ARACHNE_ACCEPT_LANGUAGE` is a non-empty override (unset or whitespace keeps the default). A caller or session header still wins. `ua_strategy=rotate` picks one of four desktop UAs and `Accept` follows that UA. Playwright receives only the caller/session headers: it does not get the default UA, `Accept`, or `Accept-Language`. `ARACHNE_RENDER_LOCALE` defaults to `zh-CN` and `ARACHNE_RENDER_TIMEZONE` to `Asia/Shanghai`; an explicit empty value omits that argument. After `domcontentloaded`, the browser waits up to `ARACHNE_RENDER_WAIT_SECONDS` (default 3) for `article, main, [role=main]`, limited by the time left in `ARACHNE_RENDER_TIMEOUT` (default 15, starting just before Chromium launch). A value `<= 0` skips that wait. A selector timeout still returns the HTML. There is no viewport override.
 
 CAPTCHA pages and login walls still need a human. Arachne does not solve captchas, log in, or ship challenge-bypass tooling. A soft-wall retry is one extra fetch, not a guarantee that a site will succeed.
 
@@ -63,7 +65,9 @@ uvicorn app.main:app --reload
 Optional settings (defaults shown):
 
 ```bash
+# Built-in default is desktop Chrome 158 on Windows. A non-empty value overrides it; empty or whitespace keeps the default.
 export ARACHNE_USER_AGENT="MyAgent/1.0"
+export ARACHNE_ACCEPT_LANGUAGE="zh-CN,zh;q=0.9"
 export ARACHNE_MAX_CONCURRENCY=10
 export ARACHNE_QPS=5
 export ARACHNE_QPS_MODE=queue             # queue (default) | reject
@@ -80,6 +84,9 @@ export ARACHNE_SESSION_KEY=""          # Fernet key; required to load session_id
 export ARACHNE_MAX_RETRIES=2
 export ARACHNE_RETRY_BACKOFF_SECONDS=0.5,1
 export ARACHNE_RENDER_TIMEOUT=15
+export ARACHNE_RENDER_WAIT_SECONDS=3        # <=0 skips the post-domcontentloaded selector wait
+export ARACHNE_RENDER_LOCALE=zh-CN          # explicit empty omits Playwright locale
+export ARACHNE_RENDER_TIMEZONE=Asia/Shanghai # explicit empty omits timezone_id
 export ARACHNE_PROFILES_DIR=./data/profiles
 export ARACHNE_LLM_BASE_URL=https://api.openai.com/v1
 export ARACHNE_LLM_API_KEY=""        # required for strategy=llm; auto without key stays heuristic
@@ -411,7 +418,7 @@ Success (200):
 
 `main_text` is hard-capped at 100_000 characters. If you pass `max_chars`, it is clamped to `[1, 100000]` and `main_text` is cut to that length. `truncated` is `true` only when text was cut. There is no `cached` field on the success body; cache hits are counted in logs and `/stats` only. Cache keys include the merged session fingerprint, `render`, `ua_strategy`, and `profile_id@version`. A `render: false` request looks up its own key first, then the same fingerprint's `render: true` key; the reverse never happens. HTTP `GET` and `POST /extract` set `X-Arachne-Render: 1` when the body came from Playwright (this request's auto-render, an explicit `render: true`, or a cache hit of such an entry). The header is omitted for httpx successes and for errors. Job records do not store this flag.
 
-POST headers are allowlisted: `Authorization`, `Accept`, `Accept-Language`, `User-Agent`, `Referer`, `Cache-Control`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, and `Cookie` are stripped (`Cookie` only via the `cookies` field or session `cookies`). A caller or session `User-Agent` overrides `ARACHNE_USER_AGENT` and `ua_strategy=rotate`. The shared HTTP client does not store cookies across requests. Caller and session cookies are host-only for that one fetch: they follow same-host redirects, including `http` → `https`, but are not sent to a different hostname or from `https` to `http`. `Set-Cookie` on a hop is kept only for the rest of that fetch and follows httpx Domain, Path, and Secure rules. Redirects are followed only for 301, 302, 303, 307, and 308 with a non-empty `Location`; an empty or whitespace `Location` is treated as the final response. `Authorization` is dropped when the origin changes, except a same-host `http:80` → `https:443` upgrade. `Referer` is not rewritten.
+POST headers are allowlisted: `Authorization`, `Accept`, `Accept-Language`, `User-Agent`, `Referer`, `Cache-Control`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, and `Cookie` are stripped (`Cookie` only via the `cookies` field or session `cookies`). A caller or session `User-Agent` overrides `ARACHNE_USER_AGENT` and `ua_strategy=rotate`. When `Accept` or `Accept-Language` is absent, httpx gets a document `Accept` chosen from the UA that will actually be sent (Chrome, including any other UA, uses the Chrome 131+ document `Accept`; Firefox and Safari use the shorter document `Accept`) and `ARACHNE_ACCEPT_LANGUAGE`. Those filled-in headers are not sent to Playwright. The shared HTTP client does not store cookies across requests. Caller and session cookies are host-only for that one fetch: they follow same-host redirects, including `http` → `https`, but are not sent to a different hostname or from `https` to `http`. `Set-Cookie` on a hop is kept only for the rest of that fetch and follows httpx Domain, Path, and Secure rules. Redirects are followed only for 301, 302, 303, 307, and 308 with a non-empty `Location`; an empty or whitespace `Location` is treated as the final response. `Authorization` is dropped when the origin changes, except a same-host `http:80` → `https:443` upgrade. `Referer` is not rewritten.
 
 A request URL may not include userinfo (`https://user:pass@host/…`). A path such as `/@alice` is not userinfo and is allowed. Port `0` is rejected; ports `1`–`65535` are allowed, and an omitted port is `443` for `https` and `80` for `http`. These checks run at the start of `/extract` and `/profiles/suggest`, before session load, QPS, or cache. `POST /jobs` still accepts the URL as submitted and stores it unchanged; that item fails at run with `bad_url`. Logs and error details redact userinfo and keep the path and query.
 

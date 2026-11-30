@@ -169,6 +169,9 @@ async def test_render_launch_uses_same_proxy(monkeypatch: pytest.MonkeyPatch, pu
         async def goto(self, url, wait_until, timeout):
             return _Response()
 
+        async def wait_for_selector(self, selector, timeout):
+            return None
+
         async def content(self):
             return "<html><title>t</title></html>"
 
@@ -206,8 +209,12 @@ async def test_render_launch_uses_same_proxy(monkeypatch: pytest.MonkeyPatch, pu
     def async_playwright():
         return _Playwright()
 
+    class _PlaywrightTimeout(Exception):
+        pass
+
     pkg = types.ModuleType("playwright")
     api = types.ModuleType("playwright.async_api")
+    api.TimeoutError = _PlaywrightTimeout
     api.async_playwright = async_playwright
     pkg.async_api = api
     saved = {name: sys.modules.get(name) for name in ("playwright", "playwright.async_api")}

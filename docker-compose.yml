@@ -11,6 +11,15 @@
 #   ARACHNE_AUTO_RENDER        default true. render=false plus a code in AUTO_RENDER_ON retries once via Playwright
 #                              when it is installed. The JSON body is unchanged.
 #   ARACHNE_AUTO_RENDER_ON     default challenge,unauthorized. Explicit empty selects no codes. Unknown tokens ignored.
+#   ARACHNE_USER_AGENT         default desktop Chrome 158 on Windows. Unset or whitespace keeps that default.
+#                              Caller/session User-Agent still wins. Playwright gets a UA only when the caller set one.
+#   ARACHNE_ACCEPT_LANGUAGE    default zh-CN,zh;q=0.9. Unset or whitespace keeps that default. httpx only, unless the
+#                              caller or session already set Accept-Language. Accept is chosen from the UA actually sent.
+#   ARACHNE_RENDER_LOCALE      default zh-CN. Unset keeps the default. Explicit empty omits Playwright locale.
+#   ARACHNE_RENDER_TIMEZONE    default Asia/Shanghai. Unset keeps the default. Explicit empty omits timezone_id.
+#   ARACHNE_RENDER_WAIT_SECONDS default 3. After domcontentloaded, wait for article/main for this many seconds,
+#                              capped by the time left in ARACHNE_RENDER_TIMEOUT. <=0 skips the wait.
+#   ARACHNE_RENDER_TIMEOUT     default 15. Starts immediately before Chromium launch. goto uses the remainder, at least 1ms.
 #   ARACHNE_SESSION_PERSIST    default true. After an accepted browser page, non-empty cookies may be written to
 #                              auto-<host>.bin. Reuse needs a valid ARACHNE_SESSION_KEY. false disables writes only.
 #   ./data/ca-bundle.pem       optional PEM trust anchors (incomplete TLS chains). Missing or empty keeps
@@ -31,6 +40,12 @@ services:
       ARACHNE_PROFILES_WRITE: ${ARACHNE_PROFILES_WRITE:-0}
       ARACHNE_HTTP_PROXY: ${ARACHNE_HTTP_PROXY:-}
       ARACHNE_SESSION_KEY: ${ARACHNE_SESSION_KEY:-}
+      ARACHNE_USER_AGENT: ${ARACHNE_USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36}
+      ARACHNE_ACCEPT_LANGUAGE: ${ARACHNE_ACCEPT_LANGUAGE:-zh-CN,zh;q=0.9}
+      ARACHNE_RENDER_LOCALE: ${ARACHNE_RENDER_LOCALE:-zh-CN}
+      ARACHNE_RENDER_TIMEZONE: ${ARACHNE_RENDER_TIMEZONE:-Asia/Shanghai}
+      ARACHNE_RENDER_WAIT_SECONDS: ${ARACHNE_RENDER_WAIT_SECONDS:-3}
+      ARACHNE_RENDER_TIMEOUT: ${ARACHNE_RENDER_TIMEOUT:-15}
     volumes:
       - ./data:/app/data
 
@@ -51,5 +66,11 @@ services:
       ARACHNE_SESSION_PERSIST: ${ARACHNE_SESSION_PERSIST:-true}
       ARACHNE_AUTO_RENDER: ${ARACHNE_AUTO_RENDER:-true}
       ARACHNE_AUTO_RENDER_ON: ${ARACHNE_AUTO_RENDER_ON:-challenge,unauthorized}
+      ARACHNE_USER_AGENT: ${ARACHNE_USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36}
+      ARACHNE_ACCEPT_LANGUAGE: ${ARACHNE_ACCEPT_LANGUAGE:-zh-CN,zh;q=0.9}
+      ARACHNE_RENDER_LOCALE: ${ARACHNE_RENDER_LOCALE:-zh-CN}
+      ARACHNE_RENDER_TIMEZONE: ${ARACHNE_RENDER_TIMEZONE:-Asia/Shanghai}
+      ARACHNE_RENDER_WAIT_SECONDS: ${ARACHNE_RENDER_WAIT_SECONDS:-3}
+      ARACHNE_RENDER_TIMEOUT: ${ARACHNE_RENDER_TIMEOUT:-15}
     volumes:
       - ./data:/app/data
