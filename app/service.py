@@ -84,6 +84,11 @@ def _accept_page(page: FetchedPage) -> None:
         )
 
 
+def _remember_page(log: dict, page: FetchedPage) -> None:
+    """Last page actually held, including one `_accept_page` is about to reject."""
+    log["page"] = page
+
+
 async def _render_once(
     url: str,
     *,
@@ -94,10 +99,12 @@ async def _render_once(
     """One `render_url` call. `render_attempted` is set only because this runs."""
     render_log["render_attempted"] = 1
     try:
-        return await render_url(url, headers=headers, cookies=cookies)
+        rendered = await render_url(url, headers=headers, cookies=cookies)
     except ArachneError as exc:
         render_log["render_error"] = exc.code
         raise
+    _remember_page(render_log, rendered.page)
+    return rendered
 
 
 async def fetch_ready_page(
@@ -130,8 +137,9 @@ async def fetch_ready_page(
     `render_failed` keep that httpx page. A rendered page that fails
     `_accept_page` raises that error.
     `render_log` may record `render_attempted`, `first_error`, `render_error`,
-    and `qualified_empty`. Caller holds the extract semaphore and has already
-    taken the single QPS slot.
+    `qualified_empty`, and `page` (the last `FetchedPage` held, set before
+    `_accept_page`, including a page that gate rejects). Caller holds the
+    extract semaphore and has already taken the single QPS slot.
     """
     log = render_log if render_log is not None else {}
     requested = (url or "").strip()
@@ -146,6 +154,7 @@ async def fetch_ready_page(
         return rendered.page, 0, rendered.cookies
 
     page = await fetch_with_retries(client, requested, headers=headers, cookies=cookies)
+    _remember_page(log, page)
     try:
         _accept_page(page)
     except ArachneError as exc:
@@ -540,6 +549,11 @@ async def run_extract(
         outcome_error = ArachneError(INTERNAL, "Internal server error")
         raise outcome_error from None
     finally:
+        if final_url is None:
+            held = render_log.get("page")
+            if isinstance(held, FetchedPage):
+                final_url = held.final_url or None
+                upstream_status = held.status_code
         if entered_inflight:
             stats.leave_in_flight()
         finish_log()

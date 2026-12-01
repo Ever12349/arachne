@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from app import config
 from app.cache import ResultCache
-from app.errors import ArachneError
+from app.errors import ArachneError, timeout_error
 from app.fetch import FetchedPage
 from app.limits import FixedWindowRateLimiter, Stats
 from app.logging_setup import request_id_var
@@ -358,6 +358,90 @@ async def test_error_file_response_is_exact_error_object(
     assert 'message="Could not extract title or main text"' in text
     assert "detail={}" in text
     assert f"final_url={landed}" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "content_type", "body", "code"),
+    [
+        (403, "text/html; charset=utf-8", "<html>denied</html>", "unauthorized_upstream"),
+        (500, "text/html; charset=utf-8", "<html>broken</html>", "fetch_failed"),
+        (200, "text/html; charset=utf-8", "<html>Just a moment</html>", "challenge_detected"),
+        (200, "application/pdf", "%PDF-1.4", "unsupported_content"),
+    ],
+)
+async def test_rejected_page_keeps_final_url_and_status(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    content_type: str,
+    body: str,
+    code: str,
+):
+    landed = "https://example.com/landed"
+    monkeypatch.setattr("app.render.playwright_available", lambda: False)
+    _patch_fetch(
+        monkeypatch,
+        FetchedPage(
+            requested_url=URL,
+            final_url=landed,
+            status_code=status,
+            content_type=content_type,
+            body=body,
+        ),
+    )
+    caplog.set_level(logging.INFO, logger="arachne")
+    with pytest.raises(ArachneError) as exc:
+        await _run()
+    await _drain()
+
+    assert exc.value.code == code
+    files = _json_files()
+    assert len(files) == 1
+    data = _load(files[0])
+    assert data["final_url"] == landed
+    assert data["upstream_status"] == status
+    assert data["response"] == {
+        "error": {
+            "code": exc.value.code,
+            "message": exc.value.message,
+            "detail": exc.value.detail,
+        }
+    }
+    text = caplog.text
+    assert f"final_url={landed}" in text
+    assert f"status_code={status}" in text
+    assert "final_url=-" not in text
+    assert "status_code=-" not in text
+
+
+@pytest.mark.asyncio
+async def test_timeout_without_page_leaves_final_url_null(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    async def fake_fetch(*_args, **_kwargs):
+        raise timeout_error()
+
+    monkeypatch.setattr("app.service.fetch_with_retries", fake_fetch)
+    caplog.set_level(logging.INFO, logger="arachne")
+    with pytest.raises(ArachneError) as exc:
+        await _run()
+    await _drain()
+
+    assert exc.value.code == "timeout"
+    data = _load(_json_files()[0])
+    assert data["final_url"] is None
+    assert data["upstream_status"] is None
+    assert data["response"] == {
+        "error": {
+            "code": exc.value.code,
+            "message": exc.value.message,
+            "detail": exc.value.detail,
+        }
+    }
+    assert "final_url=-" in caplog.text
+    assert "status_code=-" in caplog.text
 
 
 @pytest.mark.asyncio
