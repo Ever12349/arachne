@@ -26,7 +26,11 @@ CHALLENGE_MARKERS: tuple[str, ...] = (
     "enable javascript and cookies to continue",
     "why have i been blocked",
     "managed challenge",
+    "please enable js and disable any ad blocker",
 )
+
+# Vendor tokens that also appear in ordinary articles. 401/403 only.
+STATUS_CHALLENGE_MARKERS = ("datadome", "var dd=")
 
 # Small static pool for ua_strategy=rotate. Same generation, desktop only.
 # Explicit User-Agent from caller/session still wins.
@@ -38,24 +42,28 @@ UA_POOL: tuple[str, ...] = (
 )
 
 
-def looks_like_challenge(body: str) -> bool:
+def looks_like_challenge(body: str, status_code: int | None = None) -> bool:
     if not body:
         return False
     lowered = body.lower()
-    return any(marker in lowered for marker in CHALLENGE_MARKERS)
+    if any(marker in lowered for marker in CHALLENGE_MARKERS):
+        return True
+    if status_code in (401, 403):
+        return any(marker in lowered for marker in STATUS_CHALLENGE_MARKERS)
+    return False
 
 
 def raise_if_challenge(page: FetchedPage) -> None:
     """Challenge detection runs after fetch. 4xx that are not 401/403 stay fetch_failed."""
     if page.status_code in {401, 403}:
-        if looks_like_challenge(page.body):
+        if looks_like_challenge(page.body, status_code=page.status_code):
             raise challenge_detected(
                 "Upstream returned a bot challenge page",
                 {"status_code": page.status_code},
             )
         return
     if 200 <= page.status_code < 300 and is_html_content_type(page.content_type):
-        if looks_like_challenge(page.body):
+        if looks_like_challenge(page.body, status_code=page.status_code):
             raise challenge_detected(
                 "Upstream returned a bot challenge page",
                 {"status_code": page.status_code},

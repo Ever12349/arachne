@@ -6,7 +6,7 @@ The service fetches HTML with `httpx` (optional headless Playwright) and extract
 
 This is a **trusted single-instance / intranet sidecar**. Do not run multiple replicas (SQLite + in-process worker). Terminate TLS at a reverse proxy; the app speaks HTTP. Optional shared API keys are not OAuth and are not bound to a client.
 
-API contract version **0.13.0**.
+API contract version **0.13.1**.
 
 ## Caller contract
 
@@ -426,7 +426,7 @@ POST headers are allowlisted: `Authorization`, `Accept`, `Accept-Language`, `Use
 
 A request URL may not include userinfo (`https://user:pass@host/…`). A path such as `/@alice` is not userinfo and is allowed. Port `0` is rejected; ports `1`–`65535` are allowed, and an omitted port is `443` for `https` and `80` for `http`. These checks run at the start of `/extract` and `/profiles/suggest`, before session load, QPS, or cache. `POST /jobs` still accepts the URL as submitted and stores it unchanged; that item fails at run with `bad_url`. Logs and error details redact userinfo and keep the path and query.
 
-Timeouts and connection errors are retried (`ARACHNE_MAX_RETRIES=2`, backoff 0.5s then 1s). 4xx and challenge pages are not retried. TLS verification failures are `fetch_failed` with `detail.kind=ssl` and are not retried as connect errors. 2xx HTML or 401/403 bodies that match high-precision challenge markers (`cf-challenge`, `_cf_chl`, `just a moment`, `attention required`, …) are `challenge_detected` (403). Other 401/403 stay `unauthorized_upstream` (502).
+Timeouts and connection errors are retried (`ARACHNE_MAX_RETRIES=2`, backoff 0.5s then 1s). 4xx and challenge pages are not retried. TLS verification failures are `fetch_failed` with `detail.kind=ssl` and are not retried as connect errors. A connect failure's `detail.reason` keeps the original-case cause chain, so an empty `httpx.ConnectError` still reports the underlying SSL or socket error. stderr still cuts the whole detail JSON at 500 characters; the API body and the result-log `response.error.detail` are not cut. 2xx HTML or 401/403 bodies that match high-precision challenge markers (`cf-challenge`, `_cf_chl`, `just a moment`, `attention required`, `please enable js and disable any ad blocker`, …) are `challenge_detected` (403). On 401 and 403 only, `datadome` and `var dd=` are also markers. A 200 page that only names DataDome is not a challenge. Other 401/403 stay `unauthorized_upstream` (502). If `ARACHNE_AUTO_RENDER_ON` lists only `unauthorized`, a DataDome page is no longer auto-rendered, because it is now `challenge_detected`. The default `challenge,unauthorized,empty` still includes both, so that page is still rendered at most once.
 
 `ARACHNE_AUTO_RENDER` defaults to on. `ARACHNE_AUTO_RENDER_ON` is a CSV of `challenge`, `unauthorized`, and/or `empty` (default `challenge,unauthorized,empty`). Unknown tokens are ignored. An explicit empty value selects no codes, so auto-render stays off even when `ARACHNE_AUTO_RENDER` is true. `challenge` means `challenge_detected`. `unauthorized` means `unauthorized_upstream` (401/403 that are not challenge pages). `empty` means `extract_empty`. A request with `render: false` whose httpx result is one of those error codes is fetched again with Playwright when Playwright imports, inside the same concurrency slot and the same QPS acquire. Success is cached with the render bit set and counted on the existing `auto_renders` stat (the JSON body has no new field). A later `render: false` request with the same session fingerprint, URL, `ua_strategy`, and profile reuses that cached body if its own key misses, even when `ARACHNE_AUTO_RENDER` is off (off means do not launch a browser now; already-cached rendered bodies may still be reused). `auto_renders` counts only requests that actually launched Playwright and accepted the page. If Playwright is not installed, a challenge or unauthorized error is returned unchanged and is not rewritten to `render_unavailable`. `render_failed` on that path still replaces the original error. `render: true` still uses the browser only and does not increment `auto_renders`.
 
@@ -568,7 +568,7 @@ Branch on `error.code`, not on `message`.
 | `render_unavailable`, `llm_unavailable` | 501 |
 | `internal` | 500 |
 
-Upstream 401/403 become `unauthorized_upstream` unless the body looks like a challenge (`challenge_detected`). Other `status >= 400` become `fetch_failed`. Both include `detail.status_code`. Only `http`/`https` URLs are accepted; private, loopback, link-local, and unspecified addresses are rejected as `bad_url`. Optional `ARACHNE_EGRESS_ALLOWLIST` rejects other crawl hosts as `egress_blocked`. Cookie / Authorization / session plaintext is never written to logs. Set `X-Request-Id` to correlate a request; the value is echoed on the response.
+Upstream 401/403 become `unauthorized_upstream` unless the body looks like a challenge (`challenge_detected`), including a DataDome page (`please enable js and disable any ad blocker`, or `datadome` / `var dd=` when the status is 401 or 403). Other `status >= 400` become `fetch_failed`. Both include `detail.status_code`. Only `http`/`https` URLs are accepted; private, loopback, link-local, and unspecified addresses are rejected as `bad_url`. Optional `ARACHNE_EGRESS_ALLOWLIST` rejects other crawl hosts as `egress_blocked`. Cookie / Authorization / session plaintext is never written to logs. Set `X-Request-Id` to correlate a request; the value is echoed on the response.
 
 ## Result logs
 
@@ -595,7 +595,7 @@ How the new P2/P3 codes are verified without a real site or browser:
 | code | What the tests do |
 |------|-------------------|
 | `session_invalid` | POST `session_id` with a bad id, empty `ARACHNE_SESSION_KEY`, missing `{id}.bin`, or a file encrypted under another Fernet key (`tests/test_sessions.py`) |
-| `challenge_detected` | Mock httpx to return `tests/fixtures/challenge_cf.html` / `challenge_attention.html` as 200 or 403 (`tests/test_antibot.py`) |
+| `challenge_detected` | Mock httpx to return `tests/fixtures/challenge_cf.html` / `challenge_attention.html` as 200 or 403, and `challenge_datadome.html` as 401 or 403 (`tests/test_antibot.py`) |
 | `render_unavailable` | `monkeypatch` `app.render.playwright_available` to `False` and POST `"render": true` (`tests/test_render.py`) |
 | `profile_invalid` | POST `site_profile` with a missing id or illegal id (`tests/test_profiles.py`) |
 | `profile_exists` | POST `/profiles` twice without `overwrite` (`tests/test_profiles_write.py`) |

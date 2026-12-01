@@ -21,7 +21,9 @@ from app.tls_aia import (
     build_verify_context,
     clear_caches,
     download_aia_bytes,
+    error_text,
     fetch_peer_certificate_der,
+    format_error_text,
     is_incomplete_chain_error,
     is_ssl_connect_error,
     issuer_cache_key,
@@ -550,6 +552,53 @@ async def test_fetch_with_retries_skips_ssl_kind(monkeypatch: pytest.MonkeyPatch
     assert calls["n"] == 1
     assert exc.value.detail["kind"] == "ssl"
     assert is_retryable(exc.value) is False
+
+
+def test_format_error_text_drops_empty_merges_duplicates_keeps_case():
+    class Boom(Exception):
+        def __init__(self, text: str, *extra: str) -> None:
+            super().__init__(text, *extra)
+            self._text = text
+
+        def __str__(self) -> str:
+            return self._text
+
+    inner = Boom("Keep Case", "Keep Case", "")
+    try:
+        raise Boom("", "") from inner
+    except Boom as exc:
+        assert format_error_text(exc) == "Keep Case"
+        assert error_text(exc) == "keep case"
+
+    other = Boom("Keep Case", "Second")
+    try:
+        raise Boom("First") from other
+    except Boom as exc:
+        assert format_error_text(exc) == "First | Keep Case | Second"
+
+    loop = Boom("Loop")
+    loop.__cause__ = loop
+    assert format_error_text(loop) == "Loop"
+    assert format_error_text(httpx.ConnectError("")) == ""
+
+
+@pytest.mark.asyncio
+async def test_empty_connect_error_reason_includes_ssl_cause(public_dns):
+    def handler(request: httpx.Request) -> httpx.Response:
+        cause = ssl.SSLEOFError(
+            8,
+            "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol",
+        )
+        raise httpx.ConnectError("", request=request) from cause
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ArachneError) as exc:
+            await fetch_url(client, "https://example.com/article")
+    assert exc.value.code == "fetch_failed"
+    assert exc.value.detail["kind"] == "ssl"
+    reason = exc.value.detail["reason"]
+    assert reason
+    assert "UNEXPECTED_EOF_WHILE_READING" in reason
 
 
 def test_ssl_token_is_not_an_auto_render_code(monkeypatch: pytest.MonkeyPatch):
