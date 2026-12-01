@@ -124,6 +124,7 @@ def _p7_safe_defaults(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.config.SESSION_PERSIST", True)
     monkeypatch.setattr("app.config.SESSION_KEY", "")
     monkeypatch.setattr("app.config.SESSIONS_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setattr("app.config.RESULT_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr("app.config.HTTP_PROXY", "")
 
 

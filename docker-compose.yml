@@ -26,6 +26,9 @@
 #                              auto-<host>.bin. Reuse needs a valid ARACHNE_SESSION_KEY. false disables writes only.
 #   ./data/ca-bundle.pem       optional PEM trust anchors (incomplete TLS chains). Missing or empty keeps
 #                              certifi. Not mounted as a Clash / proxy MITM CA.
+#   ARACHNE_RESULT_LOG_DIR     default ./data/logs. One JSON file per extract (full body, not stderr).
+#                              Explicit empty disables. Not set under environment:; the process default
+#                              writes into the bind-mounted ./data. Day folders are never auto-deleted.
 #
 # Default `docker compose up` builds the slim image (no Chromium).
 # Playwright image: docker compose --profile playwright up --build arachne-playwright

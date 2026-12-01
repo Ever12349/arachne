@@ -16,6 +16,8 @@ REQUEST_ID_HEADER = "X-Request-Id"
 _MAX_REQUEST_ID_LEN = 128
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+job_id_var: ContextVar[str | None] = ContextVar("job_id", default=None)
+job_index_var: ContextVar[int | None] = ContextVar("job_index", default=None)
 
 
 def resolve_request_id(raw: str | None) -> str:

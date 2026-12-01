@@ -159,6 +159,8 @@ CACHE_MAXSIZE = _env_int("ARACHNE_CACHE_MAXSIZE", 256)
 
 SESSIONS_DIR = os.environ.get("ARACHNE_SESSIONS_DIR", "./data/sessions")
 SESSION_KEY = os.environ.get("ARACHNE_SESSION_KEY", "")
+# Unset keeps ./data/logs. Explicit empty or whitespace disables the file store.
+RESULT_LOG_DIR = _env_optional_str("ARACHNE_RESULT_LOG_DIR", "./data/logs")
 
 # Default is an empty local dir, not profiles/examples (examples are docs only).
 PROFILES_DIR = os.environ.get("ARACHNE_PROFILES_DIR", "./data/profiles")
