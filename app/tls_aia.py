@@ -85,21 +85,35 @@ def clear_caches() -> None:
         _bundle_state = None
 
 
-def error_text(exc: BaseException) -> str:
-    """Lowercased text of an exception and a short cause chain."""
+def format_error_text(exc: BaseException) -> str:
+    """Original-case text of an exception and a short cause chain.
+
+    Walks ``__cause__`` then ``__context__`` for at most six exceptions and
+    skips cycles. Empty strings are dropped. The same sentence is kept once,
+    in first-seen order. Parts are joined with `` | ``.
+    """
     parts: list[str] = []
+    seen_text: set[str] = set()
     current: BaseException | None = exc
     seen: set[int] = set()
     for _ in range(6):
         if current is None or id(current) in seen:
             break
         seen.add(id(current))
-        parts.append(str(current))
-        for arg in getattr(current, "args", ()):
-            if isinstance(arg, str):
-                parts.append(arg)
+        candidates = [str(current)]
+        candidates.extend(arg for arg in getattr(current, "args", ()) if isinstance(arg, str))
+        for text in candidates:
+            if text == "" or text in seen_text:
+                continue
+            seen_text.add(text)
+            parts.append(text)
         current = current.__cause__ or current.__context__
-    return "\n".join(parts).lower()
+    return " | ".join(parts)
+
+
+def error_text(exc: BaseException) -> str:
+    """Lowercased text of an exception and a short cause chain."""
+    return format_error_text(exc).lower()
 
 
 def is_incomplete_chain_error(exc: BaseException) -> bool:

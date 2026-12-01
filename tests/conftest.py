@@ -19,6 +19,7 @@ ARTICLE_PROFILE_HTML = (FIXTURES / "article_profile.html").read_text(encoding="u
 IMAGES_HTML = (FIXTURES / "images.html").read_text(encoding="utf-8")
 CHALLENGE_CF_HTML = (FIXTURES / "challenge_cf.html").read_text(encoding="utf-8")
 CHALLENGE_ATTENTION_HTML = (FIXTURES / "challenge_attention.html").read_text(encoding="utf-8")
+CHALLENGE_DATADOME_HTML = (FIXTURES / "challenge_datadome.html").read_text(encoding="utf-8")
 
 PUBLIC_IP = "93.184.216.34"
 

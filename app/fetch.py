@@ -22,7 +22,13 @@ from app.config import (
 from app.errors import ArachneError, fetch_failed, timeout_error, too_large
 from app.proxy_util import configured_proxy_url, redact_proxy_url
 from app.ssrf import assert_public_http_url
-from app.tls_aia import is_incomplete_chain_error, is_ssl_connect_error, recover_verify_context, resolve_verify
+from app.tls_aia import (
+    format_error_text,
+    is_incomplete_chain_error,
+    is_ssl_connect_error,
+    recover_verify_context,
+    resolve_verify,
+)
 from app.transport import PinIPAsyncTransport
 
 logger = logging.getLogger("arachne")
@@ -291,7 +297,7 @@ async def _read_capped_body(response: httpx.Response) -> tuple[str, str]:
 
 def _connect_failure(exc: BaseException) -> ArachneError:
     kind = "ssl" if is_ssl_connect_error(exc) else "connect"
-    return fetch_failed("Failed to fetch URL", {"reason": str(exc), "kind": kind})
+    return fetch_failed("Failed to fetch URL", {"reason": format_error_text(exc), "kind": kind})
 
 
 def _failing_url(exc: httpx.ConnectError, fallback: str) -> str:

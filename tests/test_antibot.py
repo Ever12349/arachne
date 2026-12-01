@@ -21,6 +21,7 @@ from app.main import app
 from tests.conftest import (
     CHALLENGE_ATTENTION_HTML,
     CHALLENGE_CF_HTML,
+    CHALLENGE_DATADOME_HTML,
     SAMPLE_HTML,
     set_high_qps,
 )
@@ -29,9 +30,26 @@ from tests.conftest import (
 def test_challenge_markers_match_fixtures():
     assert looks_like_challenge(CHALLENGE_CF_HTML) is True
     assert looks_like_challenge(CHALLENGE_ATTENTION_HTML) is True
+    assert looks_like_challenge(CHALLENGE_DATADOME_HTML) is True
     assert looks_like_challenge(SAMPLE_HTML) is False
     assert looks_like_challenge("") is False
     assert looks_like_challenge("Please wait while the article loads.") is False
+
+
+def test_datadome_vendor_tokens_match_only_on_401_and_403():
+    article = "<html><title>Markets</title><p>DataDome</p></html>"
+    assert looks_like_challenge(article) is False
+    assert looks_like_challenge(article, status_code=200) is False
+    assert looks_like_challenge("datadome") is False
+    assert looks_like_challenge("var dd=") is False
+    assert looks_like_challenge("datadome", status_code=200) is False
+    assert looks_like_challenge("var dd=", status_code=200) is False
+    assert looks_like_challenge("datadome", status_code=404) is False
+    assert looks_like_challenge("var dd=", status_code=404) is False
+    assert looks_like_challenge("datadome", status_code=401) is True
+    assert looks_like_challenge("var dd=", status_code=401) is True
+    assert looks_like_challenge("datadome", status_code=403) is True
+    assert looks_like_challenge("var dd=", status_code=403) is True
 
 
 def test_retryable_only_timeout_and_connect():
@@ -297,6 +315,38 @@ def test_challenge_403_is_challenge_detected_not_unauthorized(public_dns, monkey
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "challenge_detected"
     assert response.json()["error"]["detail"]["status_code"] == 403
+
+
+def _datadome_handler(status: int):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status,
+            content=CHALLENGE_DATADOME_HTML.encode("utf-8"),
+            headers={"content-type": "text/html"},
+            request=request,
+        )
+
+    return handler
+
+
+def test_datadome_401_is_challenge_detected(public_dns, monkeypatch: pytest.MonkeyPatch):
+    with _client_with_handler(monkeypatch, _datadome_handler(401)) as client:
+        set_high_qps(client)
+        response = client.post("/extract", json={"url": "https://example.com/"})
+    assert response.status_code == 403
+    body = response.json()["error"]
+    assert body["code"] == "challenge_detected"
+    assert body["detail"] == {"status_code": 401}
+
+
+def test_datadome_403_is_challenge_detected(public_dns, monkeypatch: pytest.MonkeyPatch):
+    with _client_with_handler(monkeypatch, _datadome_handler(403)) as client:
+        set_high_qps(client)
+        response = client.post("/extract", json={"url": "https://example.com/"})
+    assert response.status_code == 403
+    body = response.json()["error"]
+    assert body["code"] == "challenge_detected"
+    assert body["detail"] == {"status_code": 403}
 
 
 def test_401_without_challenge_stays_unauthorized(public_dns, monkeypatch: pytest.MonkeyPatch):

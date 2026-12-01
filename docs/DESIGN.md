@@ -1,8 +1,8 @@
 # arachne 设计文档
 
-> 版本：v0.13.0 · 受众：维护者与调用方（AI Agent 系统）  
+> 版本：v0.13.1 · 受众：维护者与调用方（AI Agent 系统）  
 > 仓库：https://github.com/Ever12349/arachne  
-> 状态：0.13.0 把每次实际执行的抽取（含缓存命中和 jobs item）的摘要与完整响应写到 `ARACHNE_RESULT_LOG_DIR`（默认 `./data/logs`；显式空则关闭；不自动删除）。stderr 仍是一行，不含正文。`bad_url`、校验 400 和取消不写文件。0.12.1 在 `empty` 令牌开启时，抽取路径可对空页或过短 trafilatura 正文自动渲染一次；未接受的 httpx 薄页不进缓存。0.12.0 把默认 UA 换成当前桌面 Chrome，httpx 在调用方未给时补齐 Accept 与 Accept-Language，Playwright 只收调用方/会话头，并可带 locale / timezone，DCL 之后有限等待正文节点。0.11.1 把 extract / suggest 的同步 CPU 与会话文件 fsync 放到 4 线程池，并在 fetch/render 之后释放抽取并发槽。0.11.0 在 `render: false` 缓存未命中时回退同一指纹的 `render: true` 条目；HTTP `GET`/`POST /extract` 在正文来自 Playwright（含这类缓存命中）时设置 `X-Arachne-Render: 1`，成功 JSON 不新增字段。0.10.1 在 httpx `/extract` 路径上对不完整 TLS 链做一次 AIA 补齐，并可选加载 `./data/ca-bundle.pem`。不关闭校验，不默认信任代理 MITM CA。P10′ 调用方文档契约仍有效。P9′ 已落地（调用方仍只 POST `url`；`challenge_detected` / `unauthorized_upstream` 可各回退一次 Playwright，并把浏览器 Cookie 写成 Fernet `auto-<host>`）。P8′（QPS 排队、`ARACHNE_HTTP_PROXY`、挑战页自动 Playwright）仍有效。单实例 / 内网 sidecar。P7a（可选 API key、`/ready`、httpx pin-IP、egress allowlist、JSON 日志、Prometheus `/metrics`）与 0.8.1 正文区域 `images` 仍有效。P6 半自动 profiles 与 P5 SQLite jobs 仍有效。Worker 仍为进程内 asyncio。**不要**多副本（无 Postgres/Redis）。TLS 终止在反向代理，应用本身只讲 HTTP。默认镜像仍不含浏览器（Compose profile `playwright` 才构建 `Dockerfile.playwright`）。无 OAuth / webhook / 密钥绑定客户端。会话仍为 Fernet 文件。可选 OpenAI 兼容 LLM（`ARACHNE_LLM_*`）仅用于 suggest。复用自动会话需要配置 `ARACHNE_SESSION_KEY`。有状态浏览器会话推迟；外部浏览器池不计划。
+> 状态：0.13.1 连接错误的 `detail.reason` 不再为空（沿 `__cause__` 再 `__context__` 取原文）。401/403 的 DataDome 页改为 `challenge_detected`，API 返回 HTTP 403。成功 JSON 不新增字段。0.13.0 把每次实际执行的抽取（含缓存命中和 jobs item）的摘要与完整响应写到 `ARACHNE_RESULT_LOG_DIR`（默认 `./data/logs`；显式空则关闭；不自动删除）。stderr 仍是一行，不含正文。`bad_url`、校验 400 和取消不写文件。0.12.1 在 `empty` 令牌开启时，抽取路径可对空页或过短 trafilatura 正文自动渲染一次；未接受的 httpx 薄页不进缓存。0.12.0 把默认 UA 换成当前桌面 Chrome，httpx 在调用方未给时补齐 Accept 与 Accept-Language，Playwright 只收调用方/会话头，并可带 locale / timezone，DCL 之后有限等待正文节点。0.11.1 把 extract / suggest 的同步 CPU 与会话文件 fsync 放到 4 线程池，并在 fetch/render 之后释放抽取并发槽。0.11.0 在 `render: false` 缓存未命中时回退同一指纹的 `render: true` 条目；HTTP `GET`/`POST /extract` 在正文来自 Playwright（含这类缓存命中）时设置 `X-Arachne-Render: 1`，成功 JSON 不新增字段。0.10.1 在 httpx `/extract` 路径上对不完整 TLS 链做一次 AIA 补齐，并可选加载 `./data/ca-bundle.pem`。不关闭校验，不默认信任代理 MITM CA。P10′ 调用方文档契约仍有效。P9′ 已落地（调用方仍只 POST `url`；`challenge_detected` / `unauthorized_upstream` 可各回退一次 Playwright，并把浏览器 Cookie 写成 Fernet `auto-<host>`）。P8′（QPS 排队、`ARACHNE_HTTP_PROXY`、挑战页自动 Playwright）仍有效。单实例 / 内网 sidecar。P7a（可选 API key、`/ready`、httpx pin-IP、egress allowlist、JSON 日志、Prometheus `/metrics`）与 0.8.1 正文区域 `images` 仍有效。P6 半自动 profiles 与 P5 SQLite jobs 仍有效。Worker 仍为进程内 asyncio。**不要**多副本（无 Postgres/Redis）。TLS 终止在反向代理，应用本身只讲 HTTP。默认镜像仍不含浏览器（Compose profile `playwright` 才构建 `Dockerfile.playwright`）。无 OAuth / webhook / 密钥绑定客户端。会话仍为 Fernet 文件。可选 OpenAI 兼容 LLM（`ARACHNE_LLM_*`）仅用于 suggest。复用自动会话需要配置 `ARACHNE_SESSION_KEY`。有状态浏览器会话推迟；外部浏览器池不计划。
 
 ## 1. 定位
 
@@ -45,7 +45,7 @@ arachne 是一个 **Python HTTP 爬虫/抽取服务**：接收 URL（及后续�
 
 ## 3. API 契约（面向 Agent）
 
-契约版本 **0.13.0**。响应 JSON 不新增字段。`X-Arachne-Render` 不变。`GET`/`POST /extract` 在正文来自 Playwright 时设置 `X-Arachne-Render: 1`（httpx 成功与错误响应省略该头）。不完整 TLS 链在 httpx 路径上最多补齐一次；成功体不变。
+契约版本 **0.13.1**。响应 JSON 不新增字段。`X-Arachne-Render` 不变。`GET`/`POST /extract` 在正文来自 Playwright 时设置 `X-Arachne-Render: 1`（httpx 成功与错误响应省略该头）。不完整 TLS 链在 httpx 路径上最多补齐一次；成功体不变。连接失败的 `detail.reason` 为原因链原文，不再是空串。401/403 的 DataDome 页为 `challenge_detected`（HTTP 403）。
 
 ### 3.0 调用方契约（P10′，仅文档）
 
@@ -271,10 +271,11 @@ python scripts/write_session.py --id demo \
 - **重试**：仅超时与连接错误。默认 `ARACHNE_MAX_RETRIES=2`（共 3 次尝试），退避 `ARACHNE_RETRY_BACKOFF_SECONDS` 默认 `0.5,1`（秒）
 - **不重试**：4xx、`challenge_detected`、已成功取到的挑战页、`too_large`、过多跳转
 - **UA**：`ua_strategy=default` 使用 `ARACHNE_USER_AGENT`（未设置或空白 → 桌面 Chrome 158 Windows）。`rotate` 从四个同代桌面 UA（Chrome、Safari、两枚 Firefox，无移动端）里随机选取。调用方或会话里的 `User-Agent` 始终优先。选定 UA 之后，若调用方没有 `Accept`，按 UA 填文档 Accept（先看 `Chrome/`，再 `Firefox/`，再同时有 `Version/` 与 `Safari/`，其余用 Chrome Accept）；没有 `Accept-Language` 则填 `ARACHNE_ACCEPT_LANGUAGE`。不设置 `Accept-Encoding`，不设置 `sec-ch-ua`
-- **挑战检测**（拉取**之后**，抽取之前）：高精度标记（`just a moment`、`cf-challenge`、`_cf_chl`、`attention required`、`challenge-platform` 等，见 `app/antibot.py` `CHALLENGE_MARKERS`），宁可漏报不误报
+- **挑战检测**（拉取**之后**，抽取之前）：高精度标记（`just a moment`、`cf-challenge`、`_cf_chl`、`attention required`、`challenge-platform`、`please enable js and disable any ad blocker` 等，见 `app/antibot.py` `CHALLENGE_MARKERS`），宁可漏报不误报。`datadome` 与 `var dd=` 只在状态码 401 或 403 时匹配（`STATUS_CHALLENGE_MARKERS`），不用于 2xx。仅有公司名 DataDome 的 200 页不是挑战页
   - 401/403 且 body 像挑战页 → `challenge_detected`（403）
   - 401/403 且不像挑战页 → 仍为 `unauthorized_upstream`（502）
   - 2xx **HTML** 像挑战页 → `challenge_detected`（403），不走正常抽取
+  - `ARACHNE_AUTO_RENDER_ON` 若只含 `unauthorized`、不含 `challenge`，DataDome 这类页改判 `challenge_detected` 后不再自动渲染。默认 `challenge,unauthorized,empty` 仍包含两者，至多渲染一次
 - **不做**：验证码破解、自动登录/撞库、站点指纹攻击
 
 ### 3.8 可选渲染 `render`（仅 POST）
@@ -826,6 +827,14 @@ httpx 拉取遇到缺中间证书时补齐一次。响应契约不新增字段�
 - [x] stderr 在 0.12.1 字段之后追加 `final_url` / `status_code` / `http_status`，成功再加截断后的 JSON `title` 与计数字段，错误再加 `message` / `detail`，写文件时行末 `log=`。不把 `main_text` 打到 stderr。取消仍是原来的一行
 - [x] 先算出路径并快照信封，打 stderr，再 `create_task` + CPU 池写入（`mkstemp` + `os.replace`，不 fsync）。不 await，不等退出，不自动删除。写失败只 warning
 
+### 0.13.1 — 连接错误原因与 DataDome 分类（已实现）
+
+响应 JSON 不新增字段。不改 `app/service.py` 自动渲染（仍至多一次）。不新增依赖。
+
+- [x] 连接失败的 `detail.reason` 不再为空。`format_error_text` 沿 `__cause__` 再 `__context__` 最多 6 层（防环），收集 `str` 与字符串参数，丢掉空串，按首次出现合并重复，保留原大小写，用 ` | ` 连接。`error_text()` 是其小写形式，SSL/AIA 分类不变。`kind` 仍由 `is_ssl_connect_error` 决定，ssl 与 connect 都走这条 reason。stderr 仍把整段 detail JSON 截到 500；API JSON 与结果日志 `response.error.detail` 不截断
+- [x] DataDome 页（`please enable js and disable any ad blocker`，以及仅 401/403 上的 `datadome` / `var dd=`）改为 `challenge_detected`，API HTTP 403，不再是 `unauthorized_upstream` / 502。`detail` 仍只有上游 `status_code`。2xx 仅有公司名 DataDome，或没有那句提示的 `datadome` / `var dd=`，不是挑战页
+- [x] `ARACHNE_AUTO_RENDER_ON` 若只有 `unauthorized`，这类页不再自动渲染。默认与同时包含 `challenge` 的配置仍至多渲染一次
+
 ## 6. 路线图总览
 
 ```mermaid
@@ -864,6 +873,7 @@ flowchart LR
 
 ## 7. 与当前仓库状态
 
+- 0.13.1：连接错误 `detail.reason` 沿 `__cause__` / `__context__` 取原文，不再为空。401/403 DataDome 页改为 `challenge_detected`（API HTTP 403）。成功 JSON 不新增字段。`ARACHNE_AUTO_RENDER_ON` 若只有 `unauthorized`，这类页不再自动渲染；默认仍包含 `challenge`
 - 0.13.0：抽取结果 JSON 落到 `ARACHNE_RESULT_LOG_DIR`（默认 `./data/logs`，显式空关闭）。stderr 仍是一行摘要。文件不自动删除。响应契约不新增字段
 - 0.12.1：`empty` 令牌默认开启；仅抽取可对空页或过短 trafilatura 正文自动渲染一次；未接受的 httpx 薄页不缓存。响应契约不新增字段
 - 0.12.0：默认桌面 Chrome UA；httpx 补 Accept / Accept-Language（调用方优先）；Playwright 只收调用方头，并可带 locale / timezone 与有限 DCL 后等待。响应契约不新增字段
@@ -882,7 +892,7 @@ flowchart LR
 
 ## 8. 验收（P7a）
 
-1. `uvicorn app.main:app` 可在**未安装 Playwright**、**未配置 LLM key**、**REQUIRE_AUTH=false** 时启动；OpenAPI version `0.13.0`  
+1. `uvicorn app.main:app` 可在**未安装 Playwright**、**未配置 LLM key**、**REQUIRE_AUTH=false** 时启动；OpenAPI version `0.13.1`  
 2. `ARACHNE_REQUIRE_AUTH=true` 且 `ARACHNE_API_KEYS` 为空 → lifespan 拒绝启动  
 3. 鉴权开：无 key / 错 key → `unauthorized`（401）；Bearer 或 `X-Arachne-Key` 均可；`/health` 与 `/ready` 免鉴权；`/metrics`、`/stats` 受 `*_PUBLIC` 控制  
 4. `POST /profiles` 在 `ARACHNE_PROFILES_WRITE` 未开时 → `forbidden`（403），即使鉴权关闭  
