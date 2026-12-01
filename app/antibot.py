@@ -28,12 +28,13 @@ CHALLENGE_MARKERS: tuple[str, ...] = (
     "managed challenge",
 )
 
-# Small static pool for ua_strategy=rotate. Explicit User-Agent from caller/session still wins.
+# Small static pool for ua_strategy=rotate. Same generation, desktop only.
+# Explicit User-Agent from caller/session still wins.
 UA_POOL: tuple[str, ...] = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
-    "Mozilla/5.0 (X11; Linux x86_64; rv:129.0) Gecko/20100101 Firefox/129.0",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:129.0) Gecko/20100101 Firefox/129.0",
+    config.DEFAULT_USER_AGENT,
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
 )
 
 
@@ -79,15 +80,37 @@ def pick_rotated_ua() -> str:
     return random.choice(UA_POOL)
 
 
+def accept_for_ua(user_agent: str) -> str:
+    """Document Accept for the User-Agent that will actually be sent.
+
+    Substring checks are case-sensitive. ``Chrome/`` is first because a Chrome
+    UA also contains ``Safari/``.
+    """
+    if "Chrome/" in user_agent:
+        return config.CHROME_ACCEPT
+    if "Firefox/" in user_agent:
+        return config.FIREFOX_ACCEPT
+    if "Version/" in user_agent and "Safari/" in user_agent:
+        return config.FIREFOX_ACCEPT
+    return config.CHROME_ACCEPT
+
+
 def headers_for_upstream(headers: dict[str, str], ua_strategy: str) -> dict[str, str]:
-    """Inject User-Agent for the upstream call. Caller/session UA always wins."""
+    """Choose UA, then fill Accept and Accept-Language when the caller did not.
+
+    Caller/session User-Agent wins over rotate and the default UA. Accept follows
+    that chosen UA. Caller/session Accept and Accept-Language always win.
+    """
     out = dict(headers)
-    if "User-Agent" in out:
-        return out
-    if ua_strategy == "rotate":
-        out["User-Agent"] = pick_rotated_ua()
-    else:
-        out["User-Agent"] = config.USER_AGENT
+    if "User-Agent" not in out:
+        if ua_strategy == "rotate":
+            out["User-Agent"] = pick_rotated_ua()
+        else:
+            out["User-Agent"] = config.USER_AGENT
+    if "Accept" not in out:
+        out["Accept"] = accept_for_ua(out.get("User-Agent", ""))
+    if "Accept-Language" not in out:
+        out["Accept-Language"] = config.ACCEPT_LANGUAGE
     return out
 
 

@@ -8,11 +8,13 @@ from fastapi.testclient import TestClient
 
 from app.antibot import (
     UA_POOL,
+    accept_for_ua,
     backoff_delay,
     headers_for_upstream,
     is_retryable,
     looks_like_challenge,
 )
+from app.config import CHROME_ACCEPT, DEFAULT_USER_AGENT, FIREFOX_ACCEPT, USER_AGENT
 from app.errors import ArachneError, fetch_failed, timeout_error
 from app.fetch import FetchedPage, ssrf_request_hook
 from app.main import app
@@ -50,21 +52,83 @@ def test_backoff_uses_configured_delays(monkeypatch: pytest.MonkeyPatch):
 
 def test_explicit_ua_wins_over_rotate(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.antibot.UA_POOL", ("RotateAgent/1.0",))
+    monkeypatch.setattr("app.config.ACCEPT_LANGUAGE", "zh-CN,zh;q=0.9")
     headers = headers_for_upstream({"User-Agent": "Caller/9"}, "rotate")
     assert headers["User-Agent"] == "Caller/9"
+    assert headers["Accept"] == CHROME_ACCEPT
+    assert headers["Accept-Language"] == "zh-CN,zh;q=0.9"
 
 
 def test_rotate_picks_from_pool_when_no_ua(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.antibot.UA_POOL", ("RotateAgent/1.0",))
     headers = headers_for_upstream({}, "rotate")
     assert headers["User-Agent"] == "RotateAgent/1.0"
+    assert headers["Accept"] == CHROME_ACCEPT
 
 
 def test_default_strategy_uses_configured_ua():
-    from app.config import USER_AGENT
+    from app.config import ACCEPT_LANGUAGE
 
     headers = headers_for_upstream({}, "default")
     assert headers["User-Agent"] == USER_AGENT
+    assert headers["Accept"] == accept_for_ua(USER_AGENT)
+    assert headers["Accept-Language"] == ACCEPT_LANGUAGE
+
+
+def test_caller_accept_and_language_win():
+    headers = headers_for_upstream(
+        {"Accept": "text/html", "Accept-Language": "en-US,en;q=0.9"},
+        "default",
+    )
+    assert headers["Accept"] == "text/html"
+    assert headers["Accept-Language"] == "en-US,en;q=0.9"
+    assert headers["User-Agent"] == USER_AGENT
+
+
+def test_accept_follows_rotated_ua(monkeypatch: pytest.MonkeyPatch):
+    safari = UA_POOL[1]
+    monkeypatch.setattr("app.antibot.UA_POOL", (safari,))
+    headers = headers_for_upstream({}, "rotate")
+    assert headers["User-Agent"] == safari
+    assert headers["Accept"] == FIREFOX_ACCEPT
+
+
+def test_accept_for_ua_checks_chrome_before_safari():
+    assert "Chrome/" in DEFAULT_USER_AGENT and "Safari/" in DEFAULT_USER_AGENT
+    assert accept_for_ua(DEFAULT_USER_AGENT) == CHROME_ACCEPT
+    assert accept_for_ua(UA_POOL[1]) == FIREFOX_ACCEPT
+    assert accept_for_ua(UA_POOL[2]) == FIREFOX_ACCEPT
+    assert accept_for_ua(UA_POOL[3]) == FIREFOX_ACCEPT
+    assert accept_for_ua("Caller/9") == CHROME_ACCEPT
+    assert accept_for_ua("Mozilla firefox/160.0") == CHROME_ACCEPT
+
+
+def test_ua_pool_is_four_desktop_slots():
+    assert UA_POOL == (
+        DEFAULT_USER_AGENT,
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+        "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+    )
+    assert "Mobile" not in " ".join(UA_POOL)
+
+
+def test_blank_user_agent_and_accept_language_env_use_defaults(monkeypatch: pytest.MonkeyPatch):
+    from app.config import DEFAULT_ACCEPT_LANGUAGE, _env_nonempty
+
+    monkeypatch.delenv("ARACHNE_USER_AGENT", raising=False)
+    assert _env_nonempty("ARACHNE_USER_AGENT", DEFAULT_USER_AGENT) == DEFAULT_USER_AGENT
+    monkeypatch.setenv("ARACHNE_USER_AGENT", "")
+    assert _env_nonempty("ARACHNE_USER_AGENT", DEFAULT_USER_AGENT) == DEFAULT_USER_AGENT
+    monkeypatch.setenv("ARACHNE_USER_AGENT", "   ")
+    assert _env_nonempty("ARACHNE_USER_AGENT", DEFAULT_USER_AGENT) == DEFAULT_USER_AGENT
+    monkeypatch.setenv("ARACHNE_USER_AGENT", "MyAgent/1.0")
+    assert _env_nonempty("ARACHNE_USER_AGENT", DEFAULT_USER_AGENT) == "MyAgent/1.0"
+
+    monkeypatch.delenv("ARACHNE_ACCEPT_LANGUAGE", raising=False)
+    assert _env_nonempty("ARACHNE_ACCEPT_LANGUAGE", DEFAULT_ACCEPT_LANGUAGE) == DEFAULT_ACCEPT_LANGUAGE
+    monkeypatch.setenv("ARACHNE_ACCEPT_LANGUAGE", "  ")
+    assert _env_nonempty("ARACHNE_ACCEPT_LANGUAGE", DEFAULT_ACCEPT_LANGUAGE) == DEFAULT_ACCEPT_LANGUAGE
 
 
 def _client_with_handler(monkeypatch: pytest.MonkeyPatch, handler):

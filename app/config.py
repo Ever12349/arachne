@@ -12,10 +12,19 @@ MAIN_TEXT_MAX_CHARS = 100_000
 LINK_TEXT_MAX_CHARS = 200
 MAX_LINKS = 50
 
-USER_AGENT = os.environ.get(
-    "ARACHNE_USER_AGENT",
-    "Arachne/0.1 (+https://github.com/Ever12349/arachne)",
+# Desktop Chrome document Accept (MDN, Chrome 131+). Do not add Accept-Encoding.
+CHROME_ACCEPT = (
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,"
+    "*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
 )
+# Firefox document Accept. Safari (Version/ and Safari/, no Chrome/) uses the same value.
+FIREFOX_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/158.0.0.0 Safari/537.36"
+)
+DEFAULT_ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -67,6 +76,36 @@ def _env_csv_or_default(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     if not str(raw).strip():
         return ()
     return tuple(part.strip() for part in str(raw).split(",") if part.strip())
+
+
+def _env_nonempty(name: str, default: str) -> str:
+    """Unset or whitespace-only keeps `default`.
+
+    An explicit empty string is still `default`. Do not use this for settings
+    where empty means "omit" (`_env_optional_str`).
+    """
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw)
+
+
+def _env_optional_str(name: str, default: str) -> str | None:
+    """Unset keeps `default`. Explicit empty or whitespace returns None.
+
+    Same empty-versus-unset split as `_env_csv_or_default`, for one string.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    text = str(raw).strip()
+    if not text:
+        return None
+    return text
+
+
+USER_AGENT = _env_nonempty("ARACHNE_USER_AGENT", DEFAULT_USER_AGENT)
+ACCEPT_LANGUAGE = _env_nonempty("ARACHNE_ACCEPT_LANGUAGE", DEFAULT_ACCEPT_LANGUAGE)
 
 
 MAX_IMAGES = _env_int("ARACHNE_MAX_IMAGES", 10)
@@ -137,6 +176,10 @@ MAX_RETRIES = _env_int("ARACHNE_MAX_RETRIES", 2)
 RETRY_BACKOFF_SECONDS = _env_floats("ARACHNE_RETRY_BACKOFF_SECONDS", [0.5, 1.0])
 
 RENDER_TIMEOUT = _env_float("ARACHNE_RENDER_TIMEOUT", 15.0)
+RENDER_WAIT_SECONDS = _env_float("ARACHNE_RENDER_WAIT_SECONDS", 3.0)
+# Unset keeps the default. Explicit empty or whitespace is None (omit the kwarg).
+RENDER_LOCALE = _env_optional_str("ARACHNE_RENDER_LOCALE", "zh-CN")
+RENDER_TIMEZONE = _env_optional_str("ARACHNE_RENDER_TIMEZONE", "Asia/Shanghai")
 
 JOB_MAX_URLS = _env_int("ARACHNE_JOB_MAX_URLS", 50)
 JOB_CONCURRENCY = _env_int("ARACHNE_JOB_CONCURRENCY", 3)
