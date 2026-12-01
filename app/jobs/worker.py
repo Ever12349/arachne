@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from app import config
 from app.errors import INTERNAL, ArachneError
 from app.jobs.store import JobItemRecord, JobRecord, JobStore
+from app.logging_setup import job_id_var, job_index_var
 from app.models import ErrorBody
 from app.service import run_extract
 
@@ -84,38 +85,44 @@ class JobWorker:
             started = await self.store.start_item(job.job_id, item.index)
             if not started:
                 return
+            job_token = job_id_var.set(job.job_id)
+            index_token = job_index_var.set(item.index)
             try:
-                result = await run_extract(
-                    url=item.url,
-                    client=self.app.state.http_client,
-                    headers=item.headers,
-                    cookies=item.cookies,
-                    max_chars=item.max_chars,
-                    session_id=item.session_id,
-                    ua_strategy=item.ua_strategy,
-                    render=item.render,
-                    site_profile=item.site_profile,
-                    profiles=self.app.state.profile_registry,
-                    cache=self.app.state.extract_cache,
-                    limiter=self.app.state.rate_limiter,
-                    semaphore=self.app.state.extract_semaphore,
-                    stats=self.app.state.stats,
-                )
-            except ArachneError as exc:
-                await self.store.fail_item(
-                    job.job_id,
-                    item.index,
-                    ErrorBody(code=exc.code, message=exc.message, detail=exc.detail),
-                )
-                return
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("job item failed job_id=%s index=%s", job.job_id, item.index)
-                await self.store.fail_item(
-                    job.job_id,
-                    item.index,
-                    ErrorBody(code=INTERNAL, message="Internal server error", detail={}),
-                )
-                return
-            await self.store.succeed_item(job.job_id, item.index, result.response)
+                try:
+                    result = await run_extract(
+                        url=item.url,
+                        client=self.app.state.http_client,
+                        headers=item.headers,
+                        cookies=item.cookies,
+                        max_chars=item.max_chars,
+                        session_id=item.session_id,
+                        ua_strategy=item.ua_strategy,
+                        render=item.render,
+                        site_profile=item.site_profile,
+                        profiles=self.app.state.profile_registry,
+                        cache=self.app.state.extract_cache,
+                        limiter=self.app.state.rate_limiter,
+                        semaphore=self.app.state.extract_semaphore,
+                        stats=self.app.state.stats,
+                    )
+                except ArachneError as exc:
+                    await self.store.fail_item(
+                        job.job_id,
+                        item.index,
+                        ErrorBody(code=exc.code, message=exc.message, detail=exc.detail),
+                    )
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("job item failed job_id=%s index=%s", job.job_id, item.index)
+                    await self.store.fail_item(
+                        job.job_id,
+                        item.index,
+                        ErrorBody(code=INTERNAL, message="Internal server error", detail={}),
+                    )
+                    return
+                await self.store.succeed_item(job.job_id, item.index, result.response)
+            finally:
+                job_id_var.reset(job_token)
+                job_index_var.reset(index_token)

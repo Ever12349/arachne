@@ -15,12 +15,14 @@ from app.antibot import fetch_with_retries, headers_for_upstream, raise_if_chall
 from app.auto_session import persist_auto_session, resolve_session_material
 from app.cache import ResultCache, cache_key, session_fingerprint
 from app.errors import (
+    BAD_URL,
     EXTRACT_EMPTY,
     INTERNAL,
     RENDER_FAILED,
     RENDER_UNAVAILABLE,
     ArachneError,
     fetch_failed,
+    http_status_for,
     unauthorized_upstream,
     unsupported_content,
 )
@@ -36,6 +38,13 @@ from app.profiles.models import SuggestResponse, SuggestStrategy
 from app.profiles.suggest import suggest_from_html
 from app.proxy_util import redact_url_userinfo
 from app.render import render_url
+from app.result_log import (
+    detail_for_log,
+    message_for_log,
+    prepare_result_log,
+    start_result_log_write,
+    title_for_log,
+)
 from app.ssrf import parse_http_url
 from app.threads import run_in_cpu_pool
 
@@ -247,12 +256,19 @@ def _log_extract(
     render_attempted: int,
     first_error: str | None,
     render_error: str | None,
+    final_url: str | None = None,
+    upstream_status: int | None = None,
+    response: ExtractResponse | None = None,
+    error: ArachneError | None = None,
 ) -> None:
     # Structured fields only: never log Cookie / Authorization / cookies / session plaintext / proxy userinfo.
-    logger.info(
+    # A cancel (neither a success body nor an ArachneError) keeps this 0.12.1 line.
+    head = (
         "extract url=%s cache=%s latency_ms=%.2f error_code=%s session=%s profile=%s "
         "qps_wait_ms=%.2f auto_render=%s session_persist=%s render_used=%s "
-        "render_attempted=%s first_error=%s render_error=%s",
+        "render_attempted=%s first_error=%s render_error=%s"
+    )
+    values: list[object] = [
         redact_url_userinfo(url),
         cache_status or "-",
         latency_ms,
@@ -266,7 +282,78 @@ def _log_extract(
         1 if render_attempted else 0,
         first_error or "-",
         render_error or "-",
+    ]
+    if response is None and error is None:
+        logger.info(head, *values)
+        return
+
+    if response is None:
+        assert error is not None
+        http_status = http_status_for(error.code)
+    else:
+        http_status = 200
+    parts = ["final_url=%s", "status_code=%s", "http_status=%s"]
+    values.extend(
+        [
+            redact_url_userinfo(final_url) if final_url else "-",
+            "-" if upstream_status is None else upstream_status,
+            http_status,
+        ]
     )
+    if response is not None:
+        parts.extend(
+            ["title=%s", "main_text_chars=%s", "links=%s", "images=%s", "truncated=%s"]
+        )
+        values.extend(
+            [
+                title_for_log(response.title),
+                len(response.main_text),
+                len(response.links),
+                len(response.images),
+                1 if response.truncated else 0,
+            ]
+        )
+        response_body = response.model_dump(mode="json")
+        logged_error: str | None = None
+    else:
+        assert error is not None
+        parts.extend(["message=%s", "detail=%s"])
+        values.extend([message_for_log(error.message), detail_for_log(error.detail)])
+        response_body = {
+            "error": {
+                "code": error.code,
+                "message": error.message,
+                "detail": error.detail,
+            }
+        }
+        logged_error = error.code
+
+    pending = None
+    if error is None or error.code != BAD_URL:
+        pending = prepare_result_log(
+            requested_url=url,
+            final_url=final_url,
+            http_status=http_status,
+            upstream_status=upstream_status,
+            cache=cache_status,
+            latency_ms=latency_ms,
+            error_code=logged_error,
+            session=session_prefix,
+            profile=profile or "-",
+            auto_render=auto_render,
+            session_persist=session_persist,
+            render_used=render_used,
+            render_attempted=render_attempted,
+            first_error=first_error,
+            render_error=render_error,
+            response_body=response_body,
+        )
+    if pending is not None:
+        parts.append("log=%s")
+        values.append(pending.token)
+    logger.info(head + " " + " ".join(parts), *values)
+    if pending is not None:
+        start_result_log_write(pending)
 
 
 async def _acquire_qps(limiter: FixedWindowRateLimiter, stats: Stats, slot: dict[str, float]) -> None:
@@ -311,6 +398,10 @@ async def run_extract(
     session_persist = "0"
     render_used = False
     render_log: dict = {}
+    final_url: str | None = None
+    upstream_status: int | None = None
+    outcome_response: ExtractResponse | None = None
+    outcome_error: ArachneError | None = None
 
     def finish_log() -> None:
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -329,6 +420,10 @@ async def run_extract(
             render_attempted=int(render_log.get("render_attempted") or 0),
             first_error=render_log.get("first_error") or None,
             render_error=render_log.get("render_error") or None,
+            final_url=final_url,
+            upstream_status=upstream_status,
+            response=outcome_response,
+            error=outcome_error,
         )
 
     try:
@@ -379,10 +474,10 @@ async def run_extract(
             cache_status = "hit"
             stats.record_cache_hit()
             render_used = entry.render_used
-            return ExtractResult(
-                response=apply_max_chars(entry.response, max_chars),
-                render_used=render_used,
-            )
+            final_url = entry.response.url
+            upstream_status = entry.response.status_code
+            outcome_response = apply_max_chars(entry.response, max_chars)
+            return ExtractResult(response=outcome_response, render_used=render_used)
 
         cache_status = "miss"
         stats.record_cache_miss()
@@ -398,6 +493,8 @@ async def run_extract(
                 escalate_empty=not render,
                 render_log=render_log,
             )
+            final_url = page.final_url
+            upstream_status = page.status_code
             if auto_render:
                 stats.record_auto_render()
         session_persist = await run_in_cpu_pool(
@@ -429,19 +526,19 @@ async def run_extract(
         # reaches this write.
         if not (render_log.get("qualified_empty") and not auto_render):
             await cache.set(key, result, render_used=render_used)
-        return ExtractResult(
-            response=apply_max_chars(result, max_chars),
-            render_used=render_used,
-        )
+        outcome_response = apply_max_chars(result, max_chars)
+        return ExtractResult(response=outcome_response, render_used=render_used)
     except ArachneError as exc:
         error_code = exc.code
+        outcome_error = exc
         stats.record_error(exc.code)
         raise
     except Exception:
         error_code = INTERNAL
         stats.record_error(INTERNAL)
         logger.exception("unhandled extract error")
-        raise ArachneError(INTERNAL, "Internal server error") from None
+        outcome_error = ArachneError(INTERNAL, "Internal server error")
+        raise outcome_error from None
     finally:
         if entered_inflight:
             stats.leave_in_flight()

@@ -6,7 +6,7 @@ The service fetches HTML with `httpx` (optional headless Playwright) and extract
 
 This is a **trusted single-instance / intranet sidecar**. Do not run multiple replicas (SQLite + in-process worker). Terminate TLS at a reverse proxy; the app speaks HTTP. Optional shared API keys are not OAuth and are not bound to a client.
 
-API contract version **0.12.1**.
+API contract version **0.13.0**.
 
 ## Caller contract
 
@@ -109,6 +109,7 @@ export ARACHNE_STATS_PUBLIC=false
 export ARACHNE_PROFILES_WRITE=false      # POST /profiles needs this even when auth is off
 export ARACHNE_EGRESS_ALLOWLIST=""       # comma-separated domain suffixes; empty = off
 export ARACHNE_LOG_JSON=false            # 1/true/yes → one JSON object per log line
+export ARACHNE_RESULT_LOG_DIR=./data/logs # explicit empty disables; files are not auto-deleted
 uvicorn app.main:app
 ```
 
@@ -568,6 +569,18 @@ Branch on `error.code`, not on `message`.
 | `internal` | 500 |
 
 Upstream 401/403 become `unauthorized_upstream` unless the body looks like a challenge (`challenge_detected`). Other `status >= 400` become `fetch_failed`. Both include `detail.status_code`. Only `http`/`https` URLs are accepted; private, loopback, link-local, and unspecified addresses are rejected as `bad_url`. Optional `ARACHNE_EGRESS_ALLOWLIST` rejects other crawl hosts as `egress_blocked`. Cookie / Authorization / session plaintext is never written to logs. Set `X-Request-Id` to correlate a request; the value is echoed on the response.
+
+## Result logs
+
+`ARACHNE_RESULT_LOG_DIR` defaults to `./data/logs` (`_env_optional_str`: unset keeps the default, explicit empty or whitespace disables the files). Compose does not set the variable. The process default writes into `./data`, which Compose already bind-mounts. Nothing deletes these files; remove a day folder by hand.
+
+Every `run_extract` that actually runs writes one JSON file. That includes `GET` and `POST /extract`, every job item, cache hits, and errors other than `bad_url`. No file is written for `bad_url`, for a FastAPI request-validation 400, or for cancellation (there is no synthetic `cancelled` code, and that stderr line stays the short 0.12.1 summary). Suggest never writes a file.
+
+The path is `{dir}/YYYY-MM-DD/{HHMMSS}-{host}-{8 hex}.json`. The date, `HHMMSS`, and `ts` are one `datetime.now().astimezone()` (process local time). The host is the requested URL's hostname after `redact_url_userinfo`: IDNA, IPv6 colons become dashes, characters outside `[A-Za-z0-9._-]` are dropped, empty or invalid becomes `unknown`, and the label is capped at 64 characters. The file mode is `0600`. JSON is compact UTF-8 (`ensure_ascii=False`) with one trailing newline.
+
+`response` is the exact body the caller received: a success `ExtractResponse` after `max_chars`, or `{error:{code,message,detail}}`. `job_id` and `index` are envelope fields and are null outside a job. A job has no `X-Request-Id`, so `request_id` is `-`. URLs in the file are redacted the same way as stderr. The file does not include request headers, cookies, HTML, or the request knobs (`render`, `ua_strategy`, `max_chars`).
+
+stderr stays one `key=value` line and never includes `main_text`. When a file is being written the line ends with `log=` and a path relative to the working directory when the file is under it (a leading `./` is dropped); otherwise the path is absolute. `log=` is omitted when logging is disabled, when no file is written, or when there is no path. The disk write is scheduled after that line and is not awaited before the HTTP or job result returns. A write failure is one warning and does not fail the extract.
 
 ## Tests
 
