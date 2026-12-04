@@ -16,17 +16,19 @@ from app.auto_session import persist_auto_session, resolve_session_material
 from app.cache import ResultCache, cache_key, session_fingerprint
 from app.errors import (
     BAD_URL,
+    CHALLENGE_DETECTED,
     EXTRACT_EMPTY,
     INTERNAL,
     RENDER_FAILED,
     RENDER_UNAVAILABLE,
+    UNAUTHORIZED_UPSTREAM,
     ArachneError,
     fetch_failed,
     http_status_for,
     unauthorized_upstream,
     unsupported_content,
 )
-from app.extract import apply_max_chars, html_needs_render
+from app.extract import GenericPreview, apply_max_chars, preview_generic
 from app.fetch import FetchedPage, is_html_content_type
 from app.headers_policy import filter_request_headers
 from app.limits import FixedWindowRateLimiter, Stats
@@ -60,6 +62,36 @@ class ExtractResult:
 logger = logging.getLogger("arachne")
 
 _SESSION_PREFIX_LEN = 12
+_SKIP_SELECTOR_WAIT = {CHALLENGE_DETECTED, UNAUTHORIZED_UPSTREAM}
+_STAGE_FIELDS = (
+    "fetch_ms",
+    "extract_ms",
+    "render_launch_ms",
+    "render_goto_ms",
+    "render_wait_ms",
+)
+
+
+@dataclass
+class _ExtractStages:
+    """CPU and network stages for one extract. Render stages live on `RenderTimings`."""
+
+    fetch_ms: float | None = None
+    extract_ms: float | None = None
+
+    def set_fetch(self, ms: float) -> None:
+        self.fetch_ms = float(ms)
+
+    def add_extract(self, ms: float) -> None:
+        value = float(ms)
+        self.extract_ms = value if self.extract_ms is None else self.extract_ms + value
+
+
+def _stage_format(value: float | None) -> tuple[str, object]:
+    """`%.2f` when the stage ran (including 0); `-` when it did not."""
+    if value is None:
+        return "%s", "-"
+    return "%.2f", float(value)
 
 
 def _reject_error_status(page: FetchedPage) -> None:
@@ -95,11 +127,19 @@ async def _render_once(
     headers: dict[str, str] | None,
     cookies: dict[str, str] | None,
     render_log: dict,
+    render_timings: render_mod.RenderTimings | None = None,
 ) -> render_mod.RenderedPage:
     """One `render_url` call. `render_attempted` is set only because this runs."""
     render_log["render_attempted"] = 1
+    skip_selector_wait = render_log.get("first_error") in _SKIP_SELECTOR_WAIT
     try:
-        rendered = await render_url(url, headers=headers, cookies=cookies)
+        rendered = await render_url(
+            url,
+            headers=headers,
+            cookies=cookies,
+            skip_selector_wait=skip_selector_wait,
+            timings=render_timings,
+        )
     except ArachneError as exc:
         render_log["render_error"] = exc.code
         raise
@@ -117,6 +157,8 @@ async def fetch_ready_page(
     browser_headers: dict[str, str] | None = None,
     escalate_empty: bool = False,
     render_log: dict | None = None,
+    stage: _ExtractStages | None = None,
+    render_timings: render_mod.RenderTimings | None = None,
 ) -> tuple[FetchedPage, int, dict[str, str] | None]:
     """Fetch or render, then apply challenge / status / HTML gates.
 
@@ -149,11 +191,17 @@ async def fetch_ready_page(
             headers=browser_headers,
             cookies=cookies,
             render_log=log,
+            render_timings=render_timings,
         )
         _accept_page(rendered.page)
         return rendered.page, 0, rendered.cookies
 
-    page = await fetch_with_retries(client, requested, headers=headers, cookies=cookies)
+    t_fetch = time.perf_counter()
+    try:
+        page = await fetch_with_retries(client, requested, headers=headers, cookies=cookies)
+    finally:
+        if stage is not None:
+            stage.set_fetch((time.perf_counter() - t_fetch) * 1000.0)
     _remember_page(log, page)
     try:
         _accept_page(page)
@@ -169,6 +217,7 @@ async def fetch_ready_page(
                 headers=browser_headers,
                 cookies=cookies,
                 render_log=log,
+                render_timings=render_timings,
             )
         except ArachneError as render_exc:
             if render_exc.code == RENDER_UNAVAILABLE:
@@ -178,8 +227,15 @@ async def fetch_ready_page(
         return rendered.page, 1, rendered.cookies
 
     if escalate_empty and config.AUTO_RENDER and EXTRACT_EMPTY in config.AUTO_RENDER_ON:
-        needs_render = await run_in_cpu_pool(html_needs_render, page.body, page.final_url)
-        if needs_render:
+        t_check = time.perf_counter()
+        try:
+            preview = await run_in_cpu_pool(preview_generic, page.body, page.final_url)
+        finally:
+            if stage is not None:
+                stage.add_extract((time.perf_counter() - t_check) * 1000.0)
+        # Same httpx HTML. Dropped when a browser page replaces it.
+        log["generic_preview"] = preview
+        if preview.needs_render:
             log["qualified_empty"] = 1
             if render_mod.playwright_available():
                 try:
@@ -188,12 +244,14 @@ async def fetch_ready_page(
                         headers=browser_headers,
                         cookies=cookies,
                         render_log=log,
+                        render_timings=render_timings,
                     )
                 except ArachneError as render_exc:
                     if render_exc.code in {RENDER_UNAVAILABLE, RENDER_FAILED}:
                         return page, 0, None
                     raise
                 _accept_page(rendered.page)
+                log.pop("generic_preview", None)
                 return rendered.page, 1, rendered.cookies
     return page, 0, None
 
@@ -232,6 +290,7 @@ def _extract_response(
     requested: str,
     site_profile: str | None,
     profiles: ProfileRegistry | None,
+    precomputed: GenericPreview | None = None,
 ) -> ExtractResponse:
     try:
         profile = resolve_profile(profiles, site_profile=site_profile, url=page.final_url)
@@ -242,6 +301,7 @@ def _extract_response(
             final_url=page.final_url,
             status_code=page.status_code,
             content_type=page.content_type,
+            precomputed=precomputed,
         )
     except ArachneError:
         raise
@@ -265,18 +325,35 @@ def _log_extract(
     render_attempted: int,
     first_error: str | None,
     render_error: str | None,
+    fetch_ms: float | None,
+    extract_ms: float | None,
+    render_launch_ms: float | None,
+    render_goto_ms: float | None,
+    render_wait_ms: float | None,
     final_url: str | None = None,
     upstream_status: int | None = None,
     response: ExtractResponse | None = None,
     error: ArachneError | None = None,
 ) -> None:
     # Structured fields only: never log Cookie / Authorization / cookies / session plaintext / proxy userinfo.
-    # A cancel (neither a success body nor an ArachneError) keeps this 0.12.1 line.
-    head = (
-        "extract url=%s cache=%s latency_ms=%.2f error_code=%s session=%s profile=%s "
-        "qps_wait_ms=%.2f auto_render=%s session_persist=%s render_used=%s "
-        "render_attempted=%s first_error=%s render_error=%s"
-    )
+    # A cancel (neither a success body nor an ArachneError) keeps the short line, plus stage fields.
+    # Stage fields are part of the message string. JSON logging does not add top-level keys.
+    stage_map = {
+        "fetch_ms": fetch_ms,
+        "extract_ms": extract_ms,
+        "render_launch_ms": render_launch_ms,
+        "render_goto_ms": render_goto_ms,
+        "render_wait_ms": render_wait_ms,
+    }
+    head_parts = [
+        "extract url=%s",
+        "cache=%s",
+        "latency_ms=%.2f",
+        "error_code=%s",
+        "session=%s",
+        "profile=%s",
+        "qps_wait_ms=%.2f",
+    ]
     values: list[object] = [
         redact_url_userinfo(url),
         cache_status or "-",
@@ -285,13 +362,32 @@ def _log_extract(
         session_prefix,
         profile or "-",
         qps_wait_ms,
-        1 if auto_render else 0,
-        session_persist,
-        1 if render_used else 0,
-        1 if render_attempted else 0,
-        first_error or "-",
-        render_error or "-",
     ]
+    for name in _STAGE_FIELDS:
+        fmt, token = _stage_format(stage_map[name])
+        head_parts.append(f"{name}={fmt}")
+        values.append(token)
+    head_parts.extend(
+        [
+            "auto_render=%s",
+            "session_persist=%s",
+            "render_used=%s",
+            "render_attempted=%s",
+            "first_error=%s",
+            "render_error=%s",
+        ]
+    )
+    values.extend(
+        [
+            1 if auto_render else 0,
+            session_persist,
+            1 if render_used else 0,
+            1 if render_attempted else 0,
+            first_error or "-",
+            render_error or "-",
+        ]
+    )
+    head = " ".join(head_parts)
     if response is None and error is None:
         logger.info(head, *values)
         return
@@ -356,6 +452,11 @@ def _log_extract(
             first_error=first_error,
             render_error=render_error,
             response_body=response_body,
+            fetch_ms=fetch_ms,
+            extract_ms=extract_ms,
+            render_launch_ms=render_launch_ms,
+            render_goto_ms=render_goto_ms,
+            render_wait_ms=render_wait_ms,
         )
     if pending is not None:
         parts.append("log=%s")
@@ -411,6 +512,8 @@ async def run_extract(
     upstream_status: int | None = None
     outcome_response: ExtractResponse | None = None
     outcome_error: ArachneError | None = None
+    stages = _ExtractStages()
+    render_timings = render_mod.RenderTimings()
 
     def finish_log() -> None:
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -429,6 +532,11 @@ async def run_extract(
             render_attempted=int(render_log.get("render_attempted") or 0),
             first_error=render_log.get("first_error") or None,
             render_error=render_log.get("render_error") or None,
+            fetch_ms=stages.fetch_ms,
+            extract_ms=stages.extract_ms,
+            render_launch_ms=render_timings.render_launch_ms,
+            render_goto_ms=render_timings.render_goto_ms,
+            render_wait_ms=render_timings.render_wait_ms,
             final_url=final_url,
             upstream_status=upstream_status,
             response=outcome_response,
@@ -501,6 +609,8 @@ async def run_extract(
                 browser_headers=safe_headers or None,
                 escalate_empty=not render,
                 render_log=render_log,
+                stage=stages,
+                render_timings=render_timings,
             )
             final_url = page.final_url
             upstream_status = page.status_code
@@ -512,13 +622,20 @@ async def run_extract(
             browser_cookies,
             session_id_provided=session_id is not None,
         )
-        result = await run_in_cpu_pool(
-            _extract_response,
-            page,
-            requested=requested,
-            site_profile=explicit,
-            profiles=profiles,
-        )
+        preview = render_log.get("generic_preview")
+        precomputed = preview if isinstance(preview, GenericPreview) else None
+        t_extract = time.perf_counter()
+        try:
+            result = await run_in_cpu_pool(
+                _extract_response,
+                page,
+                requested=requested,
+                site_profile=explicit,
+                profiles=profiles,
+                precomputed=precomputed,
+            )
+        finally:
+            stages.add_extract((time.perf_counter() - t_extract) * 1000.0)
         render_used = bool(auto_render or render)
         if auto_render:
             key = cache_key(

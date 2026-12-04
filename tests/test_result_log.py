@@ -276,6 +276,32 @@ async def test_success_stderr_has_log_json_title_and_no_main_text(
     assert "images=0" in text
     assert "truncated=0" in text
     assert "http_status=200" in text
+    assert isinstance(data["fetch_ms"], float)
+    assert isinstance(data["extract_ms"], float)
+    assert data["render_launch_ms"] is None
+    assert data["render_goto_ms"] is None
+    assert data["render_wait_ms"] is None
+    names = list(data)
+    stage_at = names.index("latency_ms")
+    assert names[stage_at + 1 : stage_at + 6] == [
+        "fetch_ms",
+        "extract_ms",
+        "render_launch_ms",
+        "render_goto_ms",
+        "render_wait_ms",
+    ]
+    assert names[stage_at + 6] == "error_code"
+    assert re.search(
+        r"qps_wait_ms=\d+\.\d{2} fetch_ms=\d+\.\d{2} extract_ms=\d+\.\d{2} "
+        r"render_launch_ms=- render_goto_ms=- render_wait_ms=- auto_render=0",
+        text,
+    )
+    from app.logging_setup import JsonFormatter
+
+    payload = json.loads(JsonFormatter().format(next(record for record in caplog.records if "fetch_ms=" in record.getMessage())))
+    assert "fetch_ms=" in payload["message"]
+    assert "fetch_ms" not in payload
+    assert set(payload) <= {"ts", "level", "logger", "message", "request_id", "exc_info"}
 
 
 @pytest.mark.asyncio
@@ -324,6 +350,19 @@ async def test_cache_hit_writes_file_and_stderr(
     assert miss["response"]["truncated"] is False
     assert len(miss["response"]["main_text"]) > 12
     assert "cache=hit" in caplog.text
+    for name in ("fetch_ms", "extract_ms", "render_launch_ms", "render_goto_ms", "render_wait_ms"):
+        assert hit[name] is None
+    assert isinstance(miss["fetch_ms"], float)
+    assert isinstance(miss["extract_ms"], float)
+    assert miss["render_launch_ms"] is None
+    assert isinstance(hit["latency_ms"], float)
+    hit_line = next(line for line in caplog.text.splitlines() if "cache=hit" in line)
+    assert "fetch_ms=-" in hit_line
+    assert "extract_ms=-" in hit_line
+    assert "render_launch_ms=-" in hit_line
+    assert "render_goto_ms=-" in hit_line
+    assert "render_wait_ms=-" in hit_line
+    assert re.search(r"latency_ms=\d+\.\d{2}", hit_line)
 
 
 @pytest.mark.asyncio
@@ -543,6 +582,11 @@ async def test_suggest_writes_no_file(
     assert _json_files() == []
     assert "suggest " in caplog.text
     assert "log=" not in caplog.text
+    assert "fetch_ms=" not in caplog.text
+    assert "extract_ms=" not in caplog.text
+    assert "render_launch_ms=" not in caplog.text
+    assert "render_goto_ms=" not in caplog.text
+    assert "render_wait_ms=" not in caplog.text
 
 
 @pytest.mark.asyncio

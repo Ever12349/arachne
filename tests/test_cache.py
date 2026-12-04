@@ -219,3 +219,12 @@ async def test_get_entry_roundtrips_render_used():
     assert again is not None
     assert again.response.main_text == "rendered"
 
+
+@pytest.mark.asyncio
+async def test_get_entry_misses_a_bare_extract_response():
+    cache = ResultCache()
+    key = ("u", "s", "0", "default", "")
+    cache._cache[key] = _dummy("legacy")
+    assert await cache.get_entry(key) is None
+    assert await cache.get(key) is None
+

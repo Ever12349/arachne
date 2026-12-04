@@ -19,7 +19,7 @@ def test_health(api_client: TestClient):
 
 def test_openapi_version(api_client: TestClient):
     spec = api_client.get("/openapi.json").json()
-    assert spec["info"]["version"] == "0.13.1"
+    assert spec["info"]["version"] == "0.13.2"
     headers = spec["paths"]["/extract"]["get"]["responses"]["200"]["headers"]
     assert "X-Arachne-Render" in headers
     assert "X-Arachne-Render" in spec["paths"]["/extract"]["post"]["responses"]["200"]["headers"]
@@ -49,6 +49,10 @@ def test_metrics_lists_expected_series(api_client: TestClient):
         "arachne_auto_renders_total",
     ):
         assert name in body
+    assert (
+        "Successful auto Playwright fallbacks when render was false, "
+        "including unauthorized and empty, not only challenge_detected"
+    ) in body
 
 
 def test_stats_shape_before_extracts(api_client: TestClient):

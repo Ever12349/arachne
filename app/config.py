@@ -184,6 +184,18 @@ RETRY_BACKOFF_SECONDS = _env_floats("ARACHNE_RETRY_BACKOFF_SECONDS", [0.5, 1.0])
 
 RENDER_TIMEOUT = _env_float("ARACHNE_RENDER_TIMEOUT", 15.0)
 RENDER_WAIT_SECONDS = _env_float("ARACHNE_RENDER_WAIT_SECONDS", 3.0)
+
+
+def _render_concurrency() -> int:
+    """Shared Chromium slots. Unset or blank is 2. Values below 1 become 1.
+
+    Non-integers raise at import, same as other `_env_int` settings.
+    """
+    value = _env_int("ARACHNE_RENDER_CONCURRENCY", 2)
+    return value if value >= 1 else 1
+
+
+RENDER_CONCURRENCY = _render_concurrency()
 # Unset keeps the default. Explicit empty or whitespace is None (omit the kwarg).
 RENDER_LOCALE = _env_optional_str("ARACHNE_RENDER_LOCALE", "zh-CN")
 RENDER_TIMEZONE = _env_optional_str("ARACHNE_RENDER_TIMEZONE", "Asia/Shanghai")

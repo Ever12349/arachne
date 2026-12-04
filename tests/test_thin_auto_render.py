@@ -9,7 +9,7 @@ import pytest
 
 from app.cache import ResultCache, cache_key
 from app.errors import ArachneError, extract_empty, render_failed
-from app.extract import article_text, html_needs_render
+from app.extract import article_text, html_needs_render, preview_generic
 from app.fetch import FetchedPage
 from app.limits import FixedWindowRateLimiter, Stats
 from app.render import RenderedPage
@@ -89,9 +89,9 @@ async def test_thin_page_renders_once_and_a_repeat_uses_the_render_cache(
     caplog: pytest.LogCaptureFixture,
 ):
     calls = {"fetch": 0, "render": 0, "check": 0}
-    real_check = html_needs_render
+    real_check = preview_generic
 
-    def counting(html: str, final_url: str) -> bool:
+    def counting(html: str, final_url: str):
         calls["check"] += 1
         return real_check(html, final_url)
 
@@ -104,7 +104,7 @@ async def test_thin_page_renders_once_and_a_repeat_uses_the_render_cache(
         return _rendered(_page(SAMPLE_HTML, url))
 
     _enable(monkeypatch)
-    monkeypatch.setattr("app.service.html_needs_render", counting)
+    monkeypatch.setattr("app.service.preview_generic", counting)
     monkeypatch.setattr("app.service.fetch_with_retries", fake_fetch)
     monkeypatch.setattr("app.service.render_url", fake_render)
     cache = ResultCache()
@@ -394,8 +394,42 @@ async def test_explicit_render_does_not_run_the_empty_check(monkeypatch: pytest.
         return _rendered(_page(THIN_HTML, url))
 
     _enable(monkeypatch)
-    monkeypatch.setattr("app.service.html_needs_render", counting)
+    monkeypatch.setattr("app.service.preview_generic", counting)
     monkeypatch.setattr("app.service.render_url", fake_render)
     result = await _run_extract(monkeypatch, render=True)
     assert checks["n"] == 0
     assert result.render_used is True
+
+
+@pytest.mark.asyncio
+async def test_non_thin_generic_path_runs_trafilatura_once(monkeypatch: pytest.MonkeyPatch):
+    import trafilatura
+
+    calls = {"extract": 0, "meta": 0}
+    real_extract = trafilatura.extract
+    real_meta = trafilatura.extract_metadata
+
+    def counting_extract(*args, **kwargs):
+        calls["extract"] += 1
+        return real_extract(*args, **kwargs)
+
+    def counting_meta(*args, **kwargs):
+        calls["meta"] += 1
+        return real_meta(*args, **kwargs)
+
+    monkeypatch.setattr(trafilatura, "extract", counting_extract)
+    monkeypatch.setattr(trafilatura, "extract_metadata", counting_meta)
+
+    async def fake_fetch(_client, url, **_kwargs) -> FetchedPage:
+        return _page(SAMPLE_HTML, url)
+
+    async def fake_render(*_args, **_kwargs) -> RenderedPage:
+        raise AssertionError("a non-thin page must not render")
+
+    _enable(monkeypatch)
+    monkeypatch.setattr("app.service.fetch_with_retries", fake_fetch)
+    monkeypatch.setattr("app.service.render_url", fake_render)
+    result = await _run_extract(monkeypatch)
+    assert result.render_used is False
+    assert result.response.main_text
+    assert calls == {"extract": 1, "meta": 1}

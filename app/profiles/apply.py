@@ -9,7 +9,15 @@ from lxml import html as lxml_html
 from lxml.etree import ParseError
 
 from app.errors import extract_empty
-from app.extract import _clean, _html_lang, _meta_map, collect_images, collect_links, extract_html
+from app.extract import (
+    GenericPreview,
+    _clean,
+    _html_lang,
+    _meta_map,
+    collect_images,
+    collect_links,
+    extract_html,
+)
 from app.models import ExtractResponse, OgMetadata, PageMetadata
 from app.profiles.schema import SiteProfile
 
@@ -148,8 +156,14 @@ def extract_with_profile(
     final_url: str,
     status_code: int,
     content_type: str,
+    precomputed: GenericPreview | None = None,
 ) -> ExtractResponse:
-    """Run profile CSS extract, or the generic trafilatura path when no profile is selected."""
+    """Run profile CSS extract, or the generic trafilatura path when no profile is selected.
+
+    `precomputed` is forwarded only when no profile is selected. A profile
+    serializes different HTML after `remove_selectors`, so the generic preview
+    must not be reused on that path.
+    """
     if profile is None:
         return extract_html(
             html,
@@ -157,6 +171,7 @@ def extract_with_profile(
             final_url=final_url,
             status_code=status_code,
             content_type=content_type,
+            precomputed=precomputed,
         )
 
     tree = _parse_html(html)
