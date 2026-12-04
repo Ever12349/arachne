@@ -200,6 +200,12 @@ async def test_render_launch_uses_same_proxy(monkeypatch: pytest.MonkeyPatch, pu
     class _Playwright:
         chromium = _Chromium()
 
+        async def start(self):
+            return self
+
+        async def stop(self):
+            return None
+
         async def __aenter__(self):
             return self
 
@@ -221,9 +227,12 @@ async def test_render_launch_uses_same_proxy(monkeypatch: pytest.MonkeyPatch, pu
     sys.modules["playwright"] = pkg
     sys.modules["playwright.async_api"] = api
     try:
-        from app.render import render_url
+        from app.render import render_url, shutdown_browser
 
-        rendered = await render_url("https://example.com/")
+        try:
+            rendered = await render_url("https://example.com/")
+        finally:
+            await shutdown_browser()
     finally:
         for name, module in saved.items():
             if module is None:

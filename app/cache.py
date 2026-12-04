@@ -112,7 +112,7 @@ class ResultCache:
                     response=value.response.model_copy(deep=True),
                     render_used=value.render_used,
                 )
-            return CacheEntry(response=value.model_copy(deep=True), render_used=False)
+            return None
 
     async def get(self, key: CacheKey | tuple[str, ...]) -> ExtractResponse | None:
         entry = await self.get_entry(key)

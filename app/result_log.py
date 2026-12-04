@@ -129,6 +129,13 @@ def _log_dir() -> str | None:
     return text
 
 
+def _envelope_ms(value: float | None) -> float | None:
+    """JSON number for a stage that ran, or null when it did not. Floats, not ints."""
+    if value is None:
+        return None
+    return float(value)
+
+
 def prepare_result_log(
     *,
     requested_url: str,
@@ -148,6 +155,11 @@ def prepare_result_log(
     render_error: str | None,
     response_body: dict[str, Any],
     now: datetime | None = None,
+    fetch_ms: float | None = None,
+    extract_ms: float | None = None,
+    render_launch_ms: float | None = None,
+    render_goto_ms: float | None = None,
+    render_wait_ms: float | None = None,
 ) -> PendingResultLog | None:
     """Snapshot the envelope. None when the file store is disabled."""
     directory = _log_dir()
@@ -169,6 +181,11 @@ def prepare_result_log(
         "upstream_status": upstream_status,
         "cache": cache or "-",
         "latency_ms": latency_ms,
+        "fetch_ms": _envelope_ms(fetch_ms),
+        "extract_ms": _envelope_ms(extract_ms),
+        "render_launch_ms": _envelope_ms(render_launch_ms),
+        "render_goto_ms": _envelope_ms(render_goto_ms),
+        "render_wait_ms": _envelope_ms(render_wait_ms),
         "error_code": error_code,
         "session": session or "-",
         "profile": profile or "-",

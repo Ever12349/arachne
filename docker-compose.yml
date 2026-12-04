@@ -21,7 +21,14 @@
 #   ARACHNE_RENDER_TIMEZONE    default Asia/Shanghai. Unset keeps the default. Explicit empty omits timezone_id.
 #   ARACHNE_RENDER_WAIT_SECONDS default 3. After domcontentloaded, wait for article/main for this many seconds,
 #                              capped by the time left in ARACHNE_RENDER_TIMEOUT. <=0 skips the wait.
-#   ARACHNE_RENDER_TIMEOUT     default 15. Starts immediately before Chromium launch. goto uses the remainder, at least 1ms.
+#                              Also skipped when navigation status is 401 or 403, or when this render is the
+#                              auto-fallback after httpx challenge_detected or unauthorized_upstream.
+#                              Thin/empty upgrades and explicit render:true still wait (unless status is 401/403).
+#                              page.content() still runs. Default stays 3.
+#   ARACHNE_RENDER_TIMEOUT     default 15. Starts after a render concurrency slot is acquired and before the
+#                              shared browser is ensured. Queue time is not included. goto uses the remainder, at least 1ms.
+#   ARACHNE_RENDER_CONCURRENCY default 2. How many renders may use the shared Chromium at once. <1 is treated as 1.
+#                              Extra renders queue; no new error code.
 #   ARACHNE_SESSION_PERSIST    default true. After an accepted browser page, non-empty cookies may be written to
 #                              auto-<host>.bin. Reuse needs a valid ARACHNE_SESSION_KEY. false disables writes only.
 #   ./data/ca-bundle.pem       optional PEM trust anchors (incomplete TLS chains). Missing or empty keeps
@@ -51,6 +58,7 @@ services:
       ARACHNE_RENDER_TIMEZONE: ${ARACHNE_RENDER_TIMEZONE:-Asia/Shanghai}
       ARACHNE_RENDER_WAIT_SECONDS: ${ARACHNE_RENDER_WAIT_SECONDS:-3}
       ARACHNE_RENDER_TIMEOUT: ${ARACHNE_RENDER_TIMEOUT:-15}
+      ARACHNE_RENDER_CONCURRENCY: ${ARACHNE_RENDER_CONCURRENCY:-2}
     volumes:
       - ./data:/app/data
 
@@ -77,5 +85,6 @@ services:
       ARACHNE_RENDER_TIMEZONE: ${ARACHNE_RENDER_TIMEZONE:-Asia/Shanghai}
       ARACHNE_RENDER_WAIT_SECONDS: ${ARACHNE_RENDER_WAIT_SECONDS:-3}
       ARACHNE_RENDER_TIMEOUT: ${ARACHNE_RENDER_TIMEOUT:-15}
+      ARACHNE_RENDER_CONCURRENCY: ${ARACHNE_RENDER_CONCURRENCY:-2}
     volumes:
       - ./data:/app/data

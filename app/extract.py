@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
 import trafilatura
@@ -194,6 +195,42 @@ def _resolved_title(traf_meta: object, tree: lxml_html.HtmlElement, og_title: st
     return _clean(meta_title) or _html_title(tree) or _clean(og_title)
 
 
+@dataclass
+class GenericPreview:
+    """One generic trafilatura pass, plus whether that HTML should be rendered.
+
+    The lxml tree is not kept. `_fallback_text` strips script/style, so a later
+    extract must parse again for links and images.
+    """
+
+    needs_render: bool
+    traf_text: str
+    traf_meta: object | None
+    unparseable: bool = False
+
+
+def preview_generic(html: str, final_url: str) -> GenericPreview:
+    """Parse once for the thin/empty decision and for a later generic extract.
+
+    Unparseable HTML needs render and does not call trafilatura. Otherwise this
+    is the only `trafilatura.extract` / `extract_metadata` for this HTML string
+    when the caller reuses `traf_text` and `traf_meta`.
+    """
+    try:
+        tree = lxml_html.fromstring(html)
+    except Exception:
+        return GenericPreview(needs_render=True, traf_text="", traf_meta=None, unparseable=True)
+    traf_text = article_text(html, final_url)
+    traf_meta = trafilatura.extract_metadata(html, default_url=final_url)
+    _description, og = _meta_map(tree)
+    title = _resolved_title(traf_meta, tree, og.title)
+    main_text = traf_text or _fallback_text(tree)
+    needs = (not title and not main_text) or (
+        config.THIN_MAIN_CHARS > 0 and len(traf_text) < config.THIN_MAIN_CHARS
+    )
+    return GenericPreview(needs_render=needs, traf_text=traf_text, traf_meta=traf_meta)
+
+
 def html_needs_render(html: str, final_url: str) -> bool:
     """Cheap empty/thin check. True when generic extract would be empty, or main is thin.
 
@@ -201,20 +238,7 @@ def html_needs_render(html: str, final_url: str) -> bool:
     text only, not fallback body text. `THIN_MAIN_CHARS <= 0` disables only that
     length check. Does not build an `ExtractResponse` and does not raise.
     """
-    try:
-        tree = lxml_html.fromstring(html)
-    except Exception:
-        return True
-    _description, og = _meta_map(tree)
-    traf_text = article_text(html, final_url)
-    traf_meta = trafilatura.extract_metadata(html, default_url=final_url)
-    title = _resolved_title(traf_meta, tree, og.title)
-    main_text = traf_text or _fallback_text(tree)
-    if not title and not main_text:
-        return True
-    if config.THIN_MAIN_CHARS > 0 and len(traf_text) < config.THIN_MAIN_CHARS:
-        return True
-    return False
+    return preview_generic(html, final_url).needs_render
 
 
 def _fallback_text(tree: lxml_html.HtmlElement) -> str:
@@ -234,6 +258,7 @@ def extract_html(
     final_url: str,
     status_code: int,
     content_type: str,
+    precomputed: GenericPreview | None = None,
 ) -> ExtractResponse:
     try:
         tree = lxml_html.fromstring(html)
@@ -247,8 +272,12 @@ def extract_html(
     links = collect_links(tree, final_url)
     images = collect_images(tree, final_url)
 
-    traf_text = article_text(html, final_url)
-    traf_meta = trafilatura.extract_metadata(html, default_url=final_url)
+    if precomputed is not None and not precomputed.unparseable:
+        traf_text = precomputed.traf_text
+        traf_meta = precomputed.traf_meta
+    else:
+        traf_text = article_text(html, final_url)
+        traf_meta = trafilatura.extract_metadata(html, default_url=final_url)
 
     title = _resolved_title(traf_meta, tree, og.title)
     main_text = traf_text or _fallback_text(tree)

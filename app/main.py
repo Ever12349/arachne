@@ -30,6 +30,7 @@ from app.metrics import METRICS_CONTENT_TYPE, render_metrics
 from app.models import ErrorResponse, ExtractRequest, ExtractResponse, StatsResponse
 from app.profiles.loader import ProfileRegistry
 from app.profiles.router import router as profiles_router
+from app.render import shutdown_browser
 from app.service import ExtractResult, run_extract
 
 setup_logging()
@@ -105,13 +106,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 with suppress(asyncio.CancelledError):
                     await cleanup_task
             await worker.stop()
+            await shutdown_browser()
             await shutdown_cpu_pool()
             await engine.dispose()
 
 
 app = FastAPI(
     title="arachne",
-    version="0.13.1",
+    version="0.13.2",
     description=(
         "AI-agent service: URL → structured page JSON. Primary API is POST /extract; "
         "jobs reuse the same fetch. There is no /browse endpoint. "

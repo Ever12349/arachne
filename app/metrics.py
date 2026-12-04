@@ -25,7 +25,7 @@ QPS_WAIT_SECONDS = Histogram(
 )
 AUTO_RENDERS_TOTAL = Counter(
     "arachne_auto_renders_total",
-    "Successful Playwright fallbacks after challenge_detected when render was false",
+    "Successful auto Playwright fallbacks when render was false, including unauthorized and empty, not only challenge_detected",
 )
 
 METRICS_CONTENT_TYPE = CONTENT_TYPE_LATEST

@@ -6,7 +6,7 @@ The service fetches HTML with `httpx` (optional headless Playwright) and extract
 
 This is a **trusted single-instance / intranet sidecar**. Do not run multiple replicas (SQLite + in-process worker). Terminate TLS at a reverse proxy; the app speaks HTTP. Optional shared API keys are not OAuth and are not bound to a client.
 
-API contract version **0.13.1**.
+API contract version **0.13.2**.
 
 ## Caller contract
 
@@ -28,7 +28,7 @@ Access when `render` is omitted or `false`:
 | `ARACHNE_HTTP_PROXY` | empty | Optional http(s) proxy for httpx and Playwright. Empty is off |
 | `ARACHNE_QPS` / `ARACHNE_QPS_MODE` / `ARACHNE_QPS_WAIT_SECONDS` | `5` / `queue` / `30` | Global extract rate limit. `queue` waits; `reject` returns `rate_limited` immediately |
 
-httpx uses a current desktop Chrome User-Agent unless `ARACHNE_USER_AGENT` is set to a non-empty value. Unset or whitespace keeps that Chrome default. The same request gets a Chrome document `Accept`, and `Accept-Language: zh-CN,zh;q=0.9` unless `ARACHNE_ACCEPT_LANGUAGE` is a non-empty override (unset or whitespace keeps the default). A caller or session header still wins. `ua_strategy=rotate` picks one of four desktop UAs and `Accept` follows that UA. Playwright receives only the caller/session headers: it does not get the default UA, `Accept`, or `Accept-Language`. `ARACHNE_RENDER_LOCALE` defaults to `zh-CN` and `ARACHNE_RENDER_TIMEZONE` to `Asia/Shanghai`; an explicit empty value omits that argument. After `domcontentloaded`, the browser waits up to `ARACHNE_RENDER_WAIT_SECONDS` (default 3) for `article, main, [role=main]`, limited by the time left in `ARACHNE_RENDER_TIMEOUT` (default 15, starting just before Chromium launch). A value `<= 0` skips that wait. A selector timeout still returns the HTML. There is no viewport override.
+httpx uses a current desktop Chrome User-Agent unless `ARACHNE_USER_AGENT` is set to a non-empty value. Unset or whitespace keeps that Chrome default. The same request gets a Chrome document `Accept`, and `Accept-Language: zh-CN,zh;q=0.9` unless `ARACHNE_ACCEPT_LANGUAGE` is a non-empty override (unset or whitespace keeps the default). A caller or session header still wins. `ua_strategy=rotate` picks one of four desktop UAs and `Accept` follows that UA. Playwright receives only the caller/session headers: it does not get the default UA, `Accept`, or `Accept-Language`. `ARACHNE_RENDER_LOCALE` defaults to `zh-CN` and `ARACHNE_RENDER_TIMEZONE` to `Asia/Shanghai`; an explicit empty value omits that argument. After `domcontentloaded`, the browser waits up to `ARACHNE_RENDER_WAIT_SECONDS` (default 3) for `article, main, [role=main]`, limited by the time left in `ARACHNE_RENDER_TIMEOUT` (default 15). That timeout starts after a render concurrency slot is acquired and before the shared browser is ensured, so time queued on `ARACHNE_RENDER_CONCURRENCY` (default 2; values below 1 are treated as 1) counts toward `latency_ms` but not toward the render budget. Extra renders queue; there is no new error code. Chromium is started lazily and reused by explicit `render: true`, auto-render, and `/profiles/suggest`. Each render still opens its own context. A value `<= 0` skips the selector wait. The wait is also skipped when the navigation status is 401 or 403, or when the render is the auto-fallback after httpx already returned `challenge_detected` or `unauthorized_upstream`. Thin or empty upgrades, and an explicit `render: true` with any other status, still wait. `page.content()` still runs when the wait is skipped. A selector timeout still returns the HTML. There is no viewport override. Extract stderr and the result-log envelope record `fetch_ms`, `extract_ms`, `render_launch_ms`, `render_goto_ms`, and `render_wait_ms` (a missing stage is `-` / `null`, including every stage on a cache hit). Suggest does not add those fields. With `ARACHNE_LOG_JSON=1` they stay inside the `message` string.
 
 CAPTCHA pages and login walls still need a human. Arachne does not solve captchas, log in, or ship challenge-bypass tooling. A soft-wall retry is one extra fetch, not a guarantee that a site will succeed.
 
@@ -86,7 +86,8 @@ export ARACHNE_SESSIONS_DIR=./data/sessions
 export ARACHNE_SESSION_KEY=""          # Fernet key; required to load session_id and to reuse auto-<host>
 export ARACHNE_MAX_RETRIES=2
 export ARACHNE_RETRY_BACKOFF_SECONDS=0.5,1
-export ARACHNE_RENDER_TIMEOUT=15
+export ARACHNE_RENDER_TIMEOUT=15            # starts after the render concurrency slot, before the browser is ensured
+export ARACHNE_RENDER_CONCURRENCY=2         # shared Chromium; <1 is treated as 1; extra renders queue
 export ARACHNE_RENDER_WAIT_SECONDS=3        # <=0 skips the post-domcontentloaded selector wait
 export ARACHNE_RENDER_LOCALE=zh-CN          # explicit empty omits Playwright locale
 export ARACHNE_RENDER_TIMEZONE=Asia/Shanghai # explicit empty omits timezone_id
@@ -580,7 +581,7 @@ The path is `{dir}/YYYY-MM-DD/{HHMMSS}-{host}-{8 hex}.json`. The date, `HHMMSS`,
 
 `response` is the exact body the caller received: a success `ExtractResponse` after `max_chars`, or `{error:{code,message,detail}}`. `job_id` and `index` are envelope fields and are null outside a job. A job has no `X-Request-Id`, so `request_id` is `-`. URLs in the file are redacted the same way as stderr. The file does not include request headers, cookies, HTML, or the request knobs (`render`, `ua_strategy`, `max_chars`).
 
-stderr stays one `key=value` line and never includes `main_text`. When a file is being written the line ends with `log=` and a path relative to the working directory when the file is under it (a leading `./` is dropped); otherwise the path is absolute. `log=` is omitted when logging is disabled, when no file is written, or when there is no path. The disk write is scheduled after that line and is not awaited before the HTTP or job result returns. A write failure is one warning and does not fail the extract.
+stderr stays one `key=value` line and never includes `main_text`. After `qps_wait_ms` it includes `fetch_ms`, `extract_ms`, `render_launch_ms`, `render_goto_ms`, and `render_wait_ms` (`%.2f` when that stage ran, including `0`, otherwise `-`). The same five keys are in the JSON envelope after `latency_ms` and before `error_code`, as floats or `null`. A cache hit leaves all five empty and still records `latency_ms`. Suggest does not add them and still does not write a file. `ARACHNE_LOG_JSON=1` keeps the new fields inside the `message` string. When a file is being written the line ends with `log=` and a path relative to the working directory when the file is under it (a leading `./` is dropped); otherwise the path is absolute. `log=` is omitted when logging is disabled, when no file is written, or when there is no path. The disk write is scheduled after that line and is not awaited before the HTTP or job result returns. A write failure is one warning and does not fail the extract.
 
 ## Tests
 
